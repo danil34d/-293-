@@ -1,0 +1,4 @@
+services:
+  traefik:
+    ports: !override
+      - "127.0.0.1:${CVAT_LOCAL_PORT:-18080}:8080"

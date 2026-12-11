@@ -1,0 +1,2462 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Автомойка · камеры</title>
+<!--
+  Редизайн дашборда (handoff: design_handoff/README.md). Этап 1: очередь + панель.
+  Шаблон читается dashboard.py с диска на каждый запрос — правки видны по F5.
+  Данные: /api/sessions/range, /api/status, /api/freshness, /api/plate-history,
+  PATCH /api/session/{box}/{dir}, POST /api/negative/{box}/{dir}?value=0|1.
+-->
+<style>
+:root {
+  color-scheme:dark;
+  --bg:#10151c; --bg2:#151c25; --bg3:#0b1016;
+  --surface:#1b242f; --surface-2:#223348; --surface-3:#2a3645;
+  --fg:#f4f7fc; --fg-2:#dae3ee; --fg-3:#becbd9; --fg-4:#acbdcd;
+  --ok:#30d158; --ok-t:#4ade80; --warn:#ffd60a; --warn2:#ff9f0a;
+  --err:#ff453a; --err-t:#ff8a80; --accent:#0a84ff; --accent-h:#409cff; --accent-t:#7db9ff;
+  --hairline:#364454;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+  font:15px/1.45 'Segoe UI',system-ui,-apple-system,sans-serif; }
+.mono { font-family:'SF Mono',Consolas,monospace; }
+.tnum { font-variant-numeric:tabular-nums; }
+button { font-family:inherit; cursor:pointer; border:none; background:none; color:inherit; }
+button, .row-sess { transition:background-color 120ms ease; }
+:is(button,input,a):focus-visible { outline:2px solid #9dceff; outline-offset:2px; }
+button:disabled { cursor:default; }
+
+/* ── Шапка ── */
+.topbar { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:14px;
+  padding:10px clamp(14px,2vw,30px); background:var(--bg2); border-bottom:1px solid var(--hairline); }
+.brand { display:flex; align-items:center; gap:9px; }
+.bar-status { display:flex; flex-wrap:wrap; align-items:center; gap:7px 14px; margin-left:auto; }
+.live-dot { width:9px; height:9px; border-radius:50%; background:var(--ok);
+  flex-shrink:0; }
+.live-dot.dead { background:var(--err); box-shadow:0 0 10px rgba(255,69,58,0.5); }
+.title { font-size:17px; font-weight:650; white-space:nowrap; }
+.date { font-size:13px; color:var(--fg-3); }
+.tabs { display:flex; gap:2px; background:var(--bg); border:1px solid var(--hairline);
+  border-radius:9px; padding:2px; }
+.tab { font-size:14px; font-weight:600; color:var(--fg-3); padding:7px 12px; border-radius:6px;
+  min-height:38px; white-space:nowrap; }
+.tab.active { background:var(--surface-3); color:var(--fg); font-weight:650; }
+.tab[disabled] { opacity:0.45; cursor:default; }
+.spacer { flex:1; }
+.hstat { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--fg-3); white-space:nowrap; }
+.hstat .d { width:7px; height:7px; border-radius:50%; background:#48484a; }
+.hstat .d.on { background:var(--ok); }
+
+/* ── Раскладка ── */
+.layout { padding:20px clamp(14px,2vw,30px); display:grid; grid-template-columns:minmax(0,1fr) minmax(410px,0.77fr);
+  gap:20px; align-items:start; max-width:1920px; margin:auto; }
+.left { display:flex; flex-direction:column; gap:20px; min-width:0; }
+
+/* ── Плитки сводки ── */
+.tiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+.tile { background:var(--surface); border:1px solid var(--hairline); border-radius:12px; padding:12px 14px; }
+.tile .lbl { font-size:13px; font-weight:600; color:var(--fg-2); }
+.tile .row { display:flex; flex-direction:column; align-items:flex-start; gap:2px; margin-top:6px; }
+.tile .val { font-size:clamp(23px,1.8vw,28px); font-weight:650; line-height:1.2; white-space:nowrap; }
+.tile .sub { font-size:12px; color:var(--fg-4); }
+
+/* ── Баннер свежести ── */
+.gapbanner { display:none; padding:8px 12px; background:rgba(255,69,58,0.08);
+  border:1px solid rgba(255,69,58,0.25); border-radius:8px; font-size:12px; color:var(--err-t); }
+
+/* ── Очередь ── */
+.qhead { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.qhead h2 { font-size:19px; font-weight:650; margin:0; }
+.qcount { background:rgba(255,214,10,0.14); color:var(--warn); font-size:12px; font-weight:700;
+  padding:2px 9px; border-radius:20px; }
+.qsearch { background:var(--bg2); border:1px solid var(--hairline); color:var(--fg);
+  font:inherit; font-size:14px; padding:7px 10px; border-radius:8px; min-height:40px; width:156px; }
+.qsearch::placeholder,.rv-manual input::placeholder { color:var(--fg-4); opacity:1; }
+.qtoggle { font-size:14px; font-weight:600; color:var(--fg-3); background:var(--surface);
+  border:1px solid var(--hairline); min-height:40px; padding:7px 12px; border-radius:8px; }
+.qtoggle.on { background:rgba(10,132,255,0.15); border-color:rgba(10,132,255,0.45);
+  color:var(--accent-t); font-weight:650; }
+.keyshint { font-size:13px; color:var(--fg-3); }
+.qlist { display:flex; flex-direction:column; gap:8px; }
+.row-sess { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:11px 13px;
+  border-radius:10px; cursor:pointer; background:var(--surface); border:1px solid var(--hairline); }
+.row-sess.sel { background:var(--surface-2); border-color:#80bcff; box-shadow:inset 3px 0 #80bcff; }
+.rthumb { width:76px; height:43px; border-radius:6px; flex-shrink:0; object-fit:cover; background:var(--bg3); }
+.rwhen { width:96px; flex-shrink:0; }
+.rwhen .t { font-size:17px; font-weight:700; display:flex; align-items:center; gap:6px; }
+.rwhen .t .seen { width:6px; height:6px; border-radius:50%; background:var(--accent); }
+.rwhen .m { font-size:13px; color:var(--fg-3); }
+.rcrop { width:118px; flex-shrink:0; }
+.rcrop img { height:22px; max-width:118px; border-radius:3px; border:1px solid rgba(255,255,255,0.15); }
+.rcrop .none { font-size:13px; color:var(--fg-4); }
+.rchips { flex:1 1 220px; display:flex; flex-wrap:wrap; gap:6px; min-width:0; align-items:center; }
+.rchips .none { font-size:13px; color:var(--fg-4); }
+.chip { font-size:14px; font-family:Consolas,'SF Mono',monospace; padding:5px 9px; border-radius:7px;
+  white-space:nowrap; }
+.chip.v { background:rgba(74,222,128,0.10); border:1px solid rgba(74,222,128,0.45);
+  color:var(--ok-t); font-weight:650; }
+.chip.i { background:transparent; border:1px solid rgba(148,163,184,0.28); color:var(--fg-3); }
+.chip .m { font-size:12px; color:var(--fg-3); margin-left:6px; }
+.rbadge { font-size:13px; padding:4px 8px; border-radius:6px; max-width:100%; }
+.b-noplate { color:var(--warn); background:rgba(255,214,10,0.12); }
+.b-negplate,.b-badformat { color:var(--warn2); background:rgba(255,159,10,0.12); }
+.b-noocr { color:var(--fg-3); background:rgba(142,142,147,0.14); }
+.qempty { padding:24px; text-align:center; color:var(--fg-3); font-size:13px;
+  background:var(--surface); border:1px solid var(--hairline); border-radius:12px; }
+
+/* ── Панель ── */
+.panel { background:var(--surface); border:1px solid var(--hairline); border-radius:14px;
+  overflow:hidden; position:sticky; top:76px; }
+.frame-viewer { background:var(--bg3); }
+.frame-stage { width:100%; aspect-ratio:16/9; display:grid; grid-template:100% / 100%;
+  place-items:center; overflow:hidden; min-width:0; min-height:0; }
+.frame-stage .frame { display:block; width:100%; height:100%; min-height:0; object-fit:scale-down; }
+.frame-stage.native { display:block; overflow:auto; overscroll-behavior:contain; }
+.frame-stage.native .frame { width:auto; height:auto; max-width:none; margin:auto; }
+.frame-stage:focus-visible { outline:2px solid var(--accent-t); outline-offset:-2px; }
+.frame-stage { position:relative; }
+.frame-stage[aria-busy="true"]::after { content:'Открываем кадр…'; position:absolute; bottom:10px; left:12px;
+  padding:4px 9px; color:white; background:#111b; border-radius:6px; font-size:13px;
+  animation:frame-wait 200ms backwards; pointer-events:none; }
+@keyframes frame-wait { from { opacity:0; } 99% { opacity:0; } to { opacity:1; } }
+.frame-tools { padding:10px 14px 12px; display:grid; gap:8px; border-bottom:1px solid var(--hairline); }
+.frame-tools [hidden] { display:none; }
+.frame-tools button { min-height:38px; font-size:13px; font-weight:600; padding:6px 12px;
+  border:1px solid var(--hairline); border-radius:8px; background:var(--surface); }
+.frame-tools button:hover:enabled { border-color:var(--accent-t); }
+.frame-tools button[aria-pressed="true"] { background:var(--surface-2); color:var(--accent-t); border-color:var(--accent-t); }
+.frame-tools button:disabled { opacity:.5; }
+.frame-bar, .frame-sources, .frame-steps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.frame-bar { justify-content:space-between; }
+.frame-position { color:var(--fg-2); font-size:13px; font-variant-numeric:tabular-nums; }
+.frame-status:empty, .frame-mark-list:empty, #frameMarkStatus:empty { display:none; }
+.frame-timeline { width:100%; margin:0; height:24px; cursor:pointer; accent-color:var(--accent-t); }
+.frame-status { font-size:13px; color:var(--fg-3); }
+.frame-steps { justify-content:space-between; }
+.frame-steps button { flex:1 1 auto; }
+.frame-stage video { grid-area:1/1; width:100%; height:100%; object-fit:scale-down; }
+.frame-stage [hidden] { display:none !important; }
+.frame-track { position:relative; display:flex; align-items:center; }
+.frame-pins { position:absolute; left:8px; right:8px; top:0; height:100%; pointer-events:none; }
+.frame-pins i { position:absolute; top:2px; width:3px; height:8px; border-radius:2px; background:var(--warn); }
+.frame-toolbar, .frame-mark-fields { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.frame-toolbar { justify-content:space-between; }
+.frame-speed, .frame-bookmarks select, .frame-bookmarks input { min-height:38px; border:1px solid var(--hairline);
+  color:var(--fg); background:var(--surface); border-radius:7px; padding:5px 8px; font:inherit; }
+.frame-mark-fields label { display:grid; gap:4px; color:var(--fg-3); font-size:13px; flex:1 1 130px; min-width:0; }
+.frame-mark-fields input { width:100%; }
+.frame-mark-form { display:grid; gap:8px; }
+.seek-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; }
+.seek-controls label,.frame-role { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--fg-2); }
+.seek-controls input,.seek-controls select,.frame-role select { min-height:36px; background:var(--surface); color:var(--fg);
+  border:1px solid var(--hairline); border-radius:7px; padding:4px 7px; font:inherit; }
+.seek-controls input { width:7.2em; font-variant-numeric:tabular-nums; }
+.seek-jump { display:flex; align-items:center; gap:4px; }
+.seek-controls output { color:var(--warn); font-size:13px; }
+.frame-pins i.departure { background:#f89962; height:11px; }
+.frame-pins i.vehicle_change { background:#f2c059; height:12px; }
+.frame-pins i.ocr-hit { background:var(--accent-t); }
+#frameEvidence { display:flex; align-items:center; gap:5px 10px; flex-wrap:wrap; color:var(--fg-2); font-size:13px; }
+#frameEvidence:empty,.seek-controls output:empty { display:none; }
+.frame-tools #frameDeparture { border-color:#997354; color:#ffd7a6; }
+.frame-tools #frameVehicleChange { border-color:#997f50; color:#ffe0a5; }
+.frame-mark-list .change-marker { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.change-marker a { color:var(--accent-t); padding:5px; }
+.frame-tools .frame-toolbar { justify-content:flex-start; }
+.chip[aria-pressed=true],.rv-cand[aria-pressed=true] { outline:2px solid var(--accent-t); outline-offset:2px; }
+.chip .source { color:var(--fg-2); font-size:12px; }
+.frame-role { flex-wrap:wrap; }
+.frame-role select { width:auto; max-width:100%; }
+.paired-plates { color:var(--fg-2); font-size:14px; overflow-wrap:anywhere; }
+.paired-plates:empty { display:none; }
+.frame-editor { display:grid; gap:8px; min-width:0; }
+.frame-editor[hidden], .frame-options:empty { display:none; }
+.frame-editor .rv-manual { margin:0; gap:6px; }
+.frame-editor .rv-manual input { min-width:0; flex:1; }
+.frame-editor .rv-manual button { white-space:normal; flex:0 1 auto; }
+.frame-role-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.frame-role-actions[hidden],#rvManualBtn[hidden] { display:none; }
+.frame-role-actions button { min-height:40px; padding:7px 12px; border-radius:7px; color:var(--fg); background:var(--surface); border:1px solid var(--hairline); }
+.frame-role-actions button:enabled { color:var(--accent-t); border-color:var(--accent-t); cursor:pointer; }
+.frame-options { display:flex; flex-wrap:wrap; gap:6px; }
+.frame-options canvas { width:clamp(140px,24vw,236px); max-width:100%; height:auto; align-self:start; border-radius:3px; }
+.frame-option { display:grid; gap:4px; justify-items:start; max-width:100%; padding:7px 10px;
+  color:var(--fg); border:1px solid var(--hairline); border-radius:7px; background:var(--surface); }
+.frame-option[aria-pressed="true"] { border-color:var(--accent-t); }
+.frame-option img { max-width:100%; max-height:60px; width:auto; min-height:28px; object-fit:contain; }
+.frame-editor input:focus-visible,.frame-editor button:focus-visible { outline:2px solid var(--accent-t); outline-offset:2px; }
+.frame-editor .frame-status { color:var(--fg-2); }
+#frameRead { color:var(--accent-t); }
+.frame-bookmarks { display:grid; gap:5px; }
+.frame-mark-list { display:grid; gap:4px; max-height:10em; overflow:auto; }
+.frame-mark-list button { text-align:left; overflow-wrap:anywhere; }
+.frame-steps #framePlay { color:var(--accent-t); }
+.pbody { padding:14px 16px 16px; }
+.ptime { font-size:20px; font-weight:700; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+.ptime .m { font-size:14px; font-weight:400; color:var(--fg-3); }
+.back-to-queue { display:none; }
+.psec { font-size:11px; font-weight:650; color:var(--fg-3); text-transform:uppercase;
+  letter-spacing:0.06em; margin-top:14px; }
+.pplate { display:flex; align-items:center; gap:10px; margin-top:8px; }
+.pplate img { height:30px; border-radius:4px; border:1px solid rgba(255,255,255,0.15); }
+.pplate .num { font-size:17px; font-weight:700; letter-spacing:0.02em; }
+.pplate .none { font-size:14px; color:var(--fg-4); }
+.pchips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.pchips .chip { padding:5px 10px; cursor:pointer; }
+.psegments { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:10px 0; color:var(--fg-2); }
+.psegments:empty { display:none; }
+.psegments .chip[aria-current="true"] { border-color:var(--accent-t); color:var(--fg); }
+.phist { margin-top:12px; padding:10px 12px; background:rgba(10,132,255,0.08);
+  border:1px solid rgba(10,132,255,0.25); border-radius:9px; display:none; }
+.phist .h { font-size:12px; font-weight:650; color:var(--accent-t); }
+.phist .r { display:flex; gap:8px; font-size:11px; margin-top:5px; }
+.phist .r .d { color:var(--fg-2); width:52px; }
+.phist .r .m { color:var(--fg-3); }
+.pconf { margin-top:12px; padding:11px 13px; background:rgba(255,159,10,0.09);
+  border:1px solid rgba(255,159,10,0.3); border-radius:10px; display:none;
+  font-size:12px; color:#ffc75a; line-height:1.45; }
+.pconf b { color:var(--warn2); font-weight:700; margin-right:6px; }
+.pacts { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:16px; }
+.pact { font-size:14px; font-weight:600; padding:9px; border-radius:9px; min-height:44px; text-align:center; }
+.a-accept { background:rgba(48,209,88,0.14); border:1px solid rgba(48,209,88,0.4); color:var(--ok-t); }
+.a-plain  { background:var(--surface-3); border:1px solid var(--hairline); color:var(--fg-2); }
+.a-neg    { background:rgba(255,69,58,0.12); border:1px solid rgba(255,69,58,0.35); color:var(--err-t); }
+.a-unneg  { background:rgba(10,132,255,0.12); border:1px solid rgba(10,132,255,0.35); color:var(--accent-t); }
+.pact:disabled,.rv-accept:disabled { opacity:1; color:var(--fg-4); border:1px dashed var(--hairline);
+  background:transparent; cursor:default; font-weight:400; }
+.pempty { padding:40px 20px; text-align:center; color:var(--fg-3); font-size:15px; }
+
+/* ── Таймлайн дня (этап 3) ── */
+.tl-card { background:var(--surface); border:1px solid var(--hairline); border-radius:14px;
+  padding:16px 18px 18px; }
+.tl-head { display:flex; align-items:baseline; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
+.tl-head h2 { font-size:18px; font-weight:650; margin:0; }
+.tl-meta { font-size:12px; color:var(--fg-3); }
+.tl-legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--fg-3); margin-left:auto; }
+.tl-legend i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; }
+.tl-axis { position:relative; height:16px; margin-left:64px;
+  border-bottom:1px solid var(--hairline); }
+.tl-axis span { position:absolute; transform:translateX(-50%); font-size:12px; color:var(--fg-3); }
+.tl-track { display:flex; align-items:center; margin-top:10px; }
+.tl-track .lbl { width:64px; flex-shrink:0; font-size:12px; font-weight:600; color:var(--fg-3); }
+.tl-lane { flex:1; height:44px; background:#131319; border-radius:8px; overflow:hidden;
+  position:relative; }
+.tl-tick { position:absolute; top:0; bottom:0; width:1px; background:rgba(255,255,255,0.045); }
+.tl-gap { position:absolute; top:0; bottom:0;
+  background:repeating-linear-gradient(45deg,rgba(255,69,58,0.10) 0 6px,transparent 6px 12px); }
+.tl-blk { position:absolute; top:5px; bottom:5px; border-radius:6px; padding:0 3px;
+  display:flex; align-items:center; cursor:pointer; overflow:hidden;
+  container-type:inline-size; font-size:12px; font-weight:600;
+  font-family:Consolas,'SF Mono',monospace; white-space:nowrap; }
+.tl-blk > span { margin-inline:auto; }
+@container (max-width:9ch) { .tl-blk > .tl-number { display:none; } }
+.tl-blk.ok  { background:rgba(48,209,88,0.20); border:1px solid rgba(48,209,88,0.5); color:#7ee89b; }
+.tl-blk.q   { background:rgba(255,214,10,0.22); border:1px solid rgba(255,214,10,0.6);
+  color:#ffe066; }
+.tl-blk.neg { background:rgba(255,69,58,0.20); border:1px solid rgba(255,69,58,0.5); color:#ff9d94; }
+.tl-blk.dis { background:#2a2a33; border:1px solid rgba(255,255,255,0.06); color:var(--fg-dim,#7b7b85); }
+.tl-blk.sel { outline:2px solid var(--accent); }
+.tl-banner { margin:14px 0 0 64px; padding:8px 12px; background:rgba(255,69,58,0.08);
+  border:1px solid rgba(255,69,58,0.25); border-radius:8px; font-size:12px; color:var(--err-t);
+  display:none; align-items:center; gap:8px; }
+.tl-banner b { font-weight:700; }
+.tl-banner a { color:var(--accent-t); margin-left:auto; white-space:nowrap; text-decoration:underline; }
+.tl-banner a:hover { color:var(--accent-h); }
+
+/* ── Кнопка режима разбора в шапке ── */
+.review-btn { background:#94c7ff; color:#0d1e33; font-size:14px; font-weight:650; min-height:40px;
+  padding:8px 14px; border-radius:8px; display:flex; align-items:center; gap:8px; white-space:nowrap; }
+.review-btn:hover { background:#badbff; }
+.review-btn .kb { font-size:12px; border:1px solid #5989b8;
+  border-radius:4px; padding:1px 5px; }
+.review-btn[disabled] { opacity:0.45; cursor:default; }
+
+/* ── Полноэкранный режим разбора ── */
+.review { position:fixed; inset:0; background:#0b0b0f; z-index:50; display:none;
+  flex-direction:column; }
+.review.open { display:flex; }
+.rv-head { display:flex; align-items:center; gap:16px; padding:12px 20px;
+  border-bottom:1px solid var(--hairline); }
+.rv-head h2 { font-size:14px; font-weight:700; margin:0; }
+.rv-prog { width:180px; height:5px; background:var(--surface-3); border-radius:3px; overflow:hidden; }
+.rv-prog i { display:block; height:100%; background:var(--accent); transition:width 120ms ease; }
+.rv-pos { font-size:12px; color:var(--fg-3); }
+.rv-done { font-size:12px; color:var(--fg-3); }
+.rv-btn { font-size:12px; color:var(--fg-2); background:var(--surface);
+  border:1px solid var(--hairline); padding:6px 12px; border-radius:8px; }
+.rv-esc { background:transparent; border:1px solid rgba(255,255,255,0.12); color:var(--fg-3); }
+.rv-body { flex:1; display:grid; grid-template-columns:minmax(0,1fr) 420px; min-height:0; }
+.rv-left { padding:20px; display:flex; flex-direction:column; gap:12px; min-width:0; }
+.rv-stage { flex:1; background:#000; border-radius:12px; overflow:hidden; position:relative; min-height:0; }
+.rv-stage video, .rv-stage img.fallback { width:100%; height:100%; object-fit:contain; display:block; }
+.rv-ovl { position:absolute; left:12px; top:12px; background:rgba(0,0,0,0.6);
+  backdrop-filter:blur(6px); padding:5px 10px; border-radius:7px; font-size:12px; }
+.rv-cams { position:absolute; right:12px; top:12px; background:rgba(0,0,0,0.6);
+  backdrop-filter:blur(6px); padding:3px; border-radius:8px; display:flex; gap:2px; }
+.rv-cam { font-size:11px; color:rgba(255,255,255,0.55); padding:4px 10px; border-radius:6px; }
+.rv-cam.on { background:rgba(255,255,255,0.18); color:#fff; font-weight:650; }
+.rv-strip { height:46px; background:var(--surface); border-radius:8px; cursor:crosshair;
+  position:relative; overflow:hidden; }
+.rv-strip .cur { position:absolute; top:0; bottom:0; width:2px; background:var(--accent); pointer-events:none; }
+.rv-strip-lbl { display:flex; justify-content:space-between; font-size:11px; color:var(--fg-4); }
+.rv-right { border-left:1px solid var(--hairline); padding:20px; display:flex;
+  flex-direction:column; gap:18px; overflow:auto; }
+.rv-sec { font-size:11px; font-weight:650; color:var(--fg-3); text-transform:uppercase;
+  letter-spacing:0.06em; display:flex; align-items:baseline; }
+.rv-sec .n { margin-left:auto; font-size:11px; font-weight:400; color:var(--fg-4); text-transform:none; letter-spacing:0; }
+.rv-crop { width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.12); image-rendering:crisp-edges; }
+.rv-nocrop { padding:18px; border:1px dashed rgba(255,255,255,0.14); border-radius:8px;
+  text-align:center; font-size:12px; color:var(--fg-4); }
+.rv-cands { display:flex; flex-direction:column; gap:8px; }
+.rv-cand { display:flex; align-items:center; gap:12px; text-align:left; padding:11px 13px;
+  border-radius:10px; background:var(--bg2); border:1px solid rgba(148,163,184,0.28); }
+.rv-cand.best { background:rgba(74,222,128,0.12); border-color:rgba(74,222,128,0.45); }
+.rv-cand .key { width:18px; height:18px; border-radius:5px; background:rgba(255,255,255,0.1);
+  color:var(--fg-2); font-size:11px; font-weight:700; display:flex; align-items:center;
+  justify-content:center; flex-shrink:0; }
+.rv-cand .pl { font-size:17px; font-weight:700; letter-spacing:0.03em; }
+.rv-cand.best .pl { color:var(--ok-t); } .rv-cand:not(.best) .pl { color:var(--fg-3); }
+.rv-cand .meta { margin-left:auto; text-align:right; }
+.rv-cand .meta .c { font-size:12px; color:var(--fg-2); }
+.rv-cand .meta .v { font-size:11px; color:var(--fg-4); }
+.rv-manual { display:flex; gap:8px; }
+.rv-manual input { flex:1; background:var(--bg2); border:1px solid rgba(255,255,255,0.1);
+  color:var(--fg); font-size:14px; font-family:'SF Mono',Consolas,monospace; padding:9px 11px;
+  border-radius:9px; outline:none; text-transform:uppercase; }
+.rv-manual .ebtn { background:var(--surface-3); border:1px solid var(--hairline);
+  color:var(--fg-2); font-size:12px; padding:9px 13px; border-radius:9px; }
+.rv-hist { padding:11px 13px; background:rgba(10,132,255,0.08);
+  border:1px solid rgba(10,132,255,0.25); border-radius:10px; display:none; }
+.rv-hist .h { font-size:12px; font-weight:650; color:var(--accent-t); }
+.rv-hist .r { display:flex; gap:10px; font-size:11px; margin-top:5px; }
+.rv-hist .r .d { color:var(--fg-2); width:52px; }
+.rv-hist .r .m { color:var(--fg-3); }
+.rv-conf { padding:11px 13px; background:rgba(255,159,10,0.09);
+  border:1px solid rgba(255,159,10,0.3); border-radius:10px; display:none;
+  font-size:12px; color:#ffc75a; line-height:1.45; }
+.rv-acts { display:flex; flex-direction:column; gap:7px; margin-top:auto; }
+.rv-accept { display:flex; align-items:center; justify-content:center; gap:10px; width:100%;
+  background:rgba(48,209,88,0.14); border:1px solid rgba(48,209,88,0.4); color:var(--ok-t);
+  font-size:13px; font-weight:650; padding:12px 14px; border-radius:10px; }
+.rv-accept .kb { font-size:11px; border:1px solid currentColor; border-radius:5px;
+  padding:1px 7px; opacity:0.75; }
+.rv-accept[disabled] { color:var(--fg-4); }
+.rv-grid { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+.rv-act { display:flex; align-items:center; gap:9px; font-size:12px; font-weight:600;
+  padding:11px 12px; border-radius:10px; background:var(--surface);
+  border:1px solid var(--hairline); color:var(--fg-2); }
+.rv-act .kb { font-size:11px; border:1px solid rgba(255,255,255,0.25); border-radius:5px; padding:1px 6px; }
+.rv-act.neg { background:rgba(255,69,58,0.1); border-color:rgba(255,69,58,0.3); color:var(--err-t); }
+.rv-act.skip { color:var(--fg-3); }
+
+.tl-blk.dis { color:var(--fg-4); }
+.rv-btn,.rv-cam { min-height:38px; font-size:13px; }
+.rv-cam { color:#dce7f2; }
+.rv-act,.rv-accept { min-height:44px; font-size:14px; }
+.rv-act:not(.neg):hover,.pact.a-plain:hover,.qtoggle:not(.on):hover { background:#344458; }
+.rv-manual input { min-width:0; color:var(--fg); }
+.rv-manual input:focus-visible { outline:2px solid #9dceff; outline-offset:2px; }
+.rv-stage .rv-cams,.rv-stage .rv-ovl { background:rgba(8,12,17,0.9); backdrop-filter:none; }
+
+@media (min-width:1101px) {
+  .layout:has(#pContent[style*="none"]) { display:block; }
+  .layout:has(#pContent[style*="none"]) .panel { display:none; }
+  .panel { max-height:calc(100vh - 90px); overflow:auto; }
+  .row-sess:hover { border-color:#718397; }
+}
+@media (max-width:1250px) {
+  .topbar { flex-wrap:wrap; gap:8px 14px; }
+  .bar-status { flex-basis:100%; order:1; }
+  .review-btn { margin-left:auto; }
+  .panel { top:98px; max-height:calc(100vh - 110px); }
+}
+@media (max-width:1100px) {
+  .layout { grid-template-columns:minmax(0,1fr); }
+  .panel { position:static; overflow:hidden; max-height:none; scroll-margin-block-start:105px; }
+  .qhead { scroll-margin-block-start:105px; }
+  .back-to-queue { display:inline-flex; align-items:center; min-height:40px; margin-left:auto; color:var(--accent-t);
+    font-size:14px; font-weight:600; text-underline-offset:3px; }
+  .review.open { overflow:auto; }
+}
+@media (max-width:760px) {
+  .frame-tools button { min-height:44px; font-size:14px; }
+  .frame-timeline { height:34px; }
+  .topbar { position:static; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px; padding:12px 14px; }
+  .brand { gap:7px; }
+  .title { font-size:15px; }
+  .topbar .date { width:142px; justify-self:end; }
+  .tabs { justify-self:start; }
+  .tab { padding-inline:8px; }
+  .review-btn { justify-self:end; font-size:13px; padding-inline:10px; }
+  .review-btn .kb { display:none; }
+  .bar-status { grid-column:1/-1; justify-content:flex-start; }
+  .hstat { font-size:12px; }
+  .layout { padding:12px; gap:16px; }
+  .panel,.qhead { scroll-margin-block-start:10px; }
+  .qhead .spacer { display:none; }
+  .qhead h2 { flex-basis:auto; }
+  .qhead .qcount { margin-right:auto; }
+  .qhead .qsearch { flex-basis:100%; }
+  .qtoggle { padding-inline:10px; }
+  .qhead .qsearch,.qtoggle,.tab,.review-btn { min-height:44px; }
+  .tiles { grid-template-columns:repeat(auto-fit,minmax(134px,1fr)); }
+  .tile { padding:10px 12px; }
+  .tile .val { font-size:23px; }
+  .tile .row { margin-top:4px; }
+  .tl-card { padding:13px 12px; }
+  .tl-head { gap:4px 12px; }
+  .tl-legend { flex-basis:100%; margin:0; }
+  .tl-track .lbl { width:45px; }
+  .tl-axis { margin-left:45px; margin-right:9px; }
+  .tl-axis span:nth-child(even) { display:none; }
+  .tl-banner { margin-left:0; font-size:13px; }
+  .tl-banner[style*="flex"] { display:grid !important; grid-template-columns:auto minmax(0,1fr); gap:5px 7px; }
+  .tl-banner a { grid-column:2; margin:0; }
+  .row-sess { display:grid; grid-template-columns:70px minmax(0,1fr) minmax(0,1fr); gap:7px 10px; }
+  .rthumb { width:70px; height:42px; }
+  .rwhen,.rcrop { width:auto; min-width:0; }
+  .rcrop { justify-self:end; }
+  .rcrop img { max-width:100%; }
+  .rbadge,.rchips { grid-column:1/-1; justify-self:start; }
+  .rchips { max-width:100%; }
+  .pbody { padding:12px; }
+  .pacts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rv-head { flex-wrap:wrap; gap:7px 9px; padding:10px 12px; }
+  .rv-prog { width:54px; }
+  .rv-head .spacer { flex-basis:0; }
+  .rv-body { display:block; flex:1; overflow:auto; }
+  .rv-left { padding:12px; gap:8px; }
+  .rv-stage { flex:none; aspect-ratio:16/9; min-height:0; }
+  .rv-stage .rv-ovl { top:auto; bottom:8px; left:8px; }
+  .rv-stage .rv-cams { top:8px; right:8px; }
+  .rv-right { border-left:none; border-top:1px solid var(--hairline); padding:12px; overflow:visible; gap:14px; }
+  .rv-strip-lbl { gap:6px; }
+}
+@media (max-width:435px) {
+  .tile:last-child:nth-child(odd) { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .tile:last-child:nth-child(odd) .row { align-items:flex-end; text-align:right; margin:0; }
+  .qhead .qtoggle { flex:1; }
+  .keyshint { line-height:1.55; }
+  .rv-pos,.rv-done { font-size:12px; }
+  .rv-head h2 { font-size:16px; }
+}
+/* Рабочее место разбора: видео сохраняет геометрию кадра, длинные списки прокручиваются отдельно. */
+.review.open { background:var(--bg); overflow:hidden; }
+.rv-head { flex:none; background:var(--bg2); min-height:56px; gap:10px 16px; }
+.rv-head h2 { font-size:18px; font-weight:650; }
+.rv-pos,.rv-done { font-size:13px; }
+.rv-body { grid-template-columns:minmax(0,1fr) clamp(300px,27vw,400px); overflow:hidden; }
+.rv-left { min-height:0; overflow:auto; align-items:stretch; padding:16px; }
+#rvPlayerSlot { min-width:0; }
+#rvPlayerSlot .frame-viewer { width:100%; margin:auto; border:1px solid var(--hairline); border-radius:12px; overflow:hidden; }
+#rvPlayerSlot .frame-tools { padding:12px 14px; background:var(--surface); border:0; }
+#rvPlayerSlot .frame-position { font-size:14px; font-weight:600; }
+#rvPlayerSlot .frame-timeline { min-height:30px; }
+#rvPlayerSlot .frame-tools :is(button,select):not(.frame-pins *) { min-height:40px; }
+#rvPlayerSlot .frame-steps #framePlay { color:#0d1e33; background:#94c7ff; border-color:#94c7ff; }
+#rvPlayerSlot #frameMark,#rvPlayerSlot #frameSave { color:var(--accent-t); border-color:#6488ac; }
+#rvPlayerSlot .frame-pins i { width:3px; height:9px; transform:translateX(-50%); }
+#rvPlayerSlot .frame-bookmarks { border-top:1px solid var(--hairline); padding-block-start:10px; }
+#rvPlayerSlot :is(#frameMarks,#frameMarkForm) { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+#rvPlayerSlot #frameMarkForm { padding:12px; background:var(--bg2); border:1px solid var(--hairline); border-radius:9px; }
+#rvPlayerSlot #frameMarkForm .frame-toolbar { justify-content:flex-start; }
+.rv-visit { color:var(--fg); font-size:15px; font-weight:600; }
+.rv-right { min-width:0; background:var(--bg2); gap:16px; }
+.rv-sec { color:var(--fg-2); font-size:13px; }
+.rv-sec .n { font-size:12px; }
+.rv-manual :is(input,button) { min-height:44px; }
+.rv-crop { width:auto; height:auto; min-width:min(180px,100%); max-width:100%; display:block; }
+@media (max-width:1100px) {
+  .rv-body { display:block; min-height:0; overflow:auto; }
+  .rv-left { overflow:visible; padding:10px 14px 12px; gap:6px; }
+  .rv-right { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start;
+    gap:14px 20px; padding:16px; overflow:visible; border-left:none; border-top:1px solid var(--hairline); }
+  .rv-hist,.rv-conf,.rv-acts { grid-column:1/-1; }
+  .rv-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  #rvPlayerSlot .frame-stage { max-height:57dvh; background:#05080b; }
+  #rvPlayerSlot .frame-tools { padding:10px 12px; gap:7px; }
+}
+@media (max-width:600px) {
+  .rv-head { min-height:48px; padding:8px 12px; }
+  .rv-prog { flex:1 1 36px; max-width:80px; }
+  .rv-left { padding:8px; }
+  .rv-right { display:flex; padding:12px; }
+  .rv-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #rvPlayerSlot .frame-tools { padding:9px; }
+  #rvPlayerSlot .frame-tools :is(button,select):not(.frame-pins *) { min-height:44px; }
+}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand"><div class="live-dot" id="liveDot"></div><div class="title">Автомойка · камеры</div></div>
+  <input class="date qsearch tnum" type="date" id="queueDate" aria-label="Дата записей">
+  <div class="tabs">
+    <button class="tab active" id="tabTl">Таймлайн дня</button>
+    <button class="tab" id="tabQ">Очередь · <span id="tabCount">0</span></button>
+  </div>
+  <div class="bar-status">
+    <div class="hstat"><span class="d" id="b1dot"></span><span id="b1lbl">Бокс 1 · —</span></div>
+    <div class="hstat"><span class="d" id="b2dot"></span><span id="b2lbl">Бокс 2 · —</span></div>
+    <div class="hstat"><span class="d" id="ocrdot"></span><span id="ocrlbl">запись · —</span></div>
+  </div>
+  <button class="review-btn" id="reviewBtn" disabled>Режим разбора <span class="kb">D</span></button>
+</div>
+
+<!-- ── Полноэкранный режим разбора (этап 2) ── -->
+<div class="review" id="review">
+  <div class="rv-head">
+    <h2>Разбор</h2>
+    <div class="rv-prog"><i id="rvProg" style="width:0%"></i></div>
+    <span class="rv-pos tnum" id="rvPos">0 из 0</span>
+    <div class="spacer"></div>
+    <span class="rv-done tnum" id="rvDone">0 разобрано за сессию</span>
+    <button class="rv-btn" id="rvUndo">Отменить ⌘Z</button>
+    <button class="rv-btn rv-esc" id="rvEsc">Esc</button>
+  </div>
+  <div class="rv-body">
+    <div class="rv-left">
+      <div class="rv-visit tnum" id="rvOvl"></div>
+      <div id="rvPlayerSlot"></div>
+    </div>
+    <div class="rv-right">
+      <div class="paired-plates" id="rvPlateSummary"></div>
+      <div>
+        <div class="rv-sec">Снимок номера из записи</div>
+        <div id="rvCropWrap" style="margin-top:8px;"></div>
+      </div>
+      <div>
+        <div class="rv-sec">Кандидаты за запись <span class="n" id="rvReads"></span></div>
+        <div class="rv-cands" id="rvCands" style="margin-top:8px;"></div>
+        <div id="rvFrameEditorSlot" style="margin-top:8px;"></div>
+      </div>
+      <div class="rv-hist" id="rvHist"></div>
+      <div class="rv-conf" id="rvConf"></div>
+      <div class="rv-acts">
+        <button class="rv-accept" id="rvAccept"><span class="kb">⏎</span><span id="rvAcceptLbl">Принять</span></button>
+        <div class="rv-grid">
+          <button class="rv-act" data-act="dismiss"><span class="kb">X</span>Не оформлять</button>
+          <button class="rv-act" data-act="retrain"><span class="kb">R</span>В переобучение</button>
+          <button class="rv-act neg" data-act="negative"><span class="kb">N</span>Негатив</button>
+          <button class="rv-act skip" data-act="skip"><span class="kb">S</span>Пропустить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <div class="left">
+    <div class="tiles" id="tiles"></div>
+    <div class="gapbanner" id="gapBanner"></div>
+
+    <div class="tl-card" id="tlCard">
+      <div class="tl-head">
+        <h2>Загрузка боксов</h2>
+        <span class="tl-meta tnum" id="tlMeta"></span>
+        <div class="tl-legend">
+          <span><i style="background:#30d158"></i>номер принят</span>
+          <span><i style="background:#ffd60a"></i>требует решения</span>
+          <span><i style="background:#ff453a"></i>негатив</span>
+          <span><i style="background:#3a3a46"></i>не оформлять</span>
+        </div>
+      </div>
+      <div class="tl-axis" id="tlAxis"></div>
+      <div class="tl-track"><span class="lbl">Бокс 1</span><div class="tl-lane" id="tlLane1"></div></div>
+      <div class="tl-track"><span class="lbl">Бокс 2</span><div class="tl-lane" id="tlLane2"></div></div>
+      <div class="tl-banner" id="tlBanner"></div>
+    </div>
+
+    <div>
+      <div class="qhead" id="reviewQueue" tabindex="-1">
+        <h2>Требуют решения</h2>
+        <span class="qcount" id="qCount">0</span>
+        <div class="spacer"></div>
+        <input class="qsearch" id="qSearch" aria-label="Поиск по номеру" placeholder="Поиск по номеру" autocomplete="off">
+        <button class="qtoggle on" id="tOpen">Открытые</button>
+        <button class="qtoggle" id="tSeen">Проверенные</button>
+      </div>
+      <div class="keyshint" style="margin:10px 0;">
+        ↑↓ — выбор · Enter — принять · X — не оформлять · N — негатив · R — переобучение
+      </div>
+      <div class="qlist" id="qList"></div>
+      <div class="qempty" id="qEmpty" style="display:none;"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="panel" tabindex="-1" role="region" aria-label="Карточка записи">
+    <div class="pempty" id="pEmpty">Выберите сессию из очереди</div>
+    <div id="pContent" style="display:none;">
+      <section class="frame-viewer" id="pViewer" aria-label="Покадровый просмотр записи">
+        <div class="frame-stage" id="frameStage" tabindex="0" role="group" aria-label="Изображение с камеры. Стрелки переключают кадры" aria-keyshortcuts="ArrowLeft ArrowRight">
+          <img class="frame" id="pFrame" alt="">
+          <video id="frameVideo" muted playsinline preload="none" hidden></video>
+        </div>
+        <div class="frame-tools">
+          <div class="frame-bar">
+            <div class="frame-sources" id="frameSources" role="group" aria-label="Ракурс"></div>
+            <button type="button" id="frameZoom" title="Показать изображение в исходном размере" aria-label="Исходный размер кадра" aria-pressed="false" hidden>1:1</button>
+          </div>
+          <div class="frame-position" id="framePosition"></div>
+          <div class="frame-track"><input class="frame-timeline" type="range" id="frameTimeline" min="1" max="1" value="1" step="1" aria-label="Кадр записи" hidden>
+            <div class="frame-pins" id="framePins" aria-hidden="true"></div></div>
+          <div id="frameSeekControls" class="seek-controls" hidden>
+            <label>Шаг колеса <select id="frameWheel" title="На полосе и кадре. Колесо вверх — вперёд, вниз — назад">
+              <option value="" selected>Выкл.</option><option value="frame">1 кадр</option>
+              <option value="1">1 с</option><option value="10">10 с</option><option value="60">1 мин</option></select></label>
+            <form id="frameJump" class="seek-jump"><label>Перейти к <input id="frameSeekTime" placeholder="мм:сс / №кадра" autocomplete="off" aria-label="Время от начала или номер кадра"></label>
+              <button type="submit" aria-label="Перейти к указанному моменту">Перейти</button></form>
+            <output id="frameSeekError" role="status"></output>
+          </div>
+          <div id="frameEvidence" aria-live="polite"></div>
+          <div class="frame-steps" id="frameSteps" hidden>
+            <button type="button" id="framePlay" aria-label="Воспроизвести">▶ Пуск</button>
+            <button type="button" id="framePrev" title="Предыдущий кадр (←)" aria-label="Предыдущий кадр">← Кадр</button>
+            <button type="button" id="frameNext" title="Следующий кадр (→)" aria-label="Следующий кадр">Кадр →</button>
+            <select class="frame-speed" id="frameSpeed" aria-label="Скорость воспроизведения"><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+          </div>
+          <span class="frame-status" id="frameStatus" role="status"></span>
+          <button type="button" id="frameRetry" hidden>Повторить загрузку</button>
+          <div class="frame-bookmarks" id="frameBookmarks" hidden>
+            <div class="frame-toolbar"><button type="button" id="frameRead" aria-controls="frameEditor" disabled>Прочитать номер с кадра</button>
+              <button type="button" id="frameDeparture" aria-pressed="false" disabled>Отметить выезд</button>
+              <button type="button" id="frameVehicleChange" aria-pressed="false" disabled>Другая машина</button>
+              <button type="button" id="frameMark" disabled>Отметить кадр</button></div>
+            <div id="framePanelEditorSlot">
+              <form id="frameEditor" class="frame-editor" aria-label="Проверка номера" hidden>
+                <div id="frameOcrStatus" class="frame-status" role="status"></div>
+                <div id="frameOptions" class="frame-options" role="group" aria-label="Варианты на кадре"></div>
+                <div class="rv-manual">
+                  <input id="rvManual" aria-label="Номер машины" placeholder="Введите номер" maxlength="12" autocomplete="off" spellcheck="false">
+                  <button type="submit" class="ebtn" id="rvManualBtn" disabled>Сохранить номер</button>
+                </div>
+                <div id="frameRoleActions" class="frame-role-actions" role="group" aria-label="Чей номер сохранить" hidden>
+                  <button type="button" data-role="tractor" disabled>Сохранить для тягача</button>
+                  <button type="button" data-role="trailer" disabled>Сохранить для прицепа</button>
+                </div>
+              </form>
+            </div>
+            <form class="frame-mark-form" id="frameMarkForm" hidden>
+              <span id="frameMarkTarget"></span>
+              <div class="frame-mark-fields">
+                <label>Что видно<select id="framePurpose"><option value="plate">Читается номер</option><option value="vehicle">Вид машины</option><option value="other">Другое</option></select></label>
+                <label>Комментарий<input id="frameNote" maxlength="240" autocomplete="off"></label>
+              </div>
+              <div class="frame-toolbar">
+                <button type="submit" id="frameSave">Сохранить метку</button>
+                <button type="button" id="frameCancel">Отмена</button>
+                <button type="button" id="frameDelete" hidden>Удалить метку</button>
+              </div>
+            </form>
+            <div id="frameMarks" class="frame-mark-list" aria-label="Сохранённые кадры"></div>
+            <span id="frameMarkStatus" class="frame-status" role="status"></span>
+          </div>
+        </div>
+      </section>
+      <div class="pbody">
+        <div class="ptime tnum"><span id="pTime"></span><span class="m" id="pMeta"></span><a class="back-to-queue" href="#reviewQueue">К очереди ↑</a></div>
+        <nav id="pSegments" class="psegments" aria-label="Записи одного заезда"></nav>
+        <div class="psec">Номер</div>
+        <div class="pplate" id="pPlateRow"></div>
+        <div class="pchips" id="pChips"></div>
+        <div class="phist" id="pHist"></div>
+        <div class="pconf" id="pConf"></div>
+        <div class="pacts" id="pActs"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+// ── Утилиты ──
+const $ = id => document.getElementById(id);
+const PLATE_RE = /^[АВЕКМНОРСТУХ]\d{3}[АВЕКМНОРСТУХ]{2}\d{2,3}$/;
+const LAT2CYR = {'A':'А','B':'В','E':'Е','K':'К','M':'М','H':'Н','O':'О','P':'Р','C':'С','T':'Т','Y':'У','X':'Х'};
+const normPlate = s => { let o=''; for (const ch of (s||'').toUpperCase()) o += (LAT2CYR[ch]||ch); return o; };
+const CLASS_RU = {truck:'Грузовая', car:'Легковая', van:'Фургон', bus:'Автобус'};
+const fmtDur = sec => { const m=Math.round((sec||0)/60); return m>=60 ? Math.floor(m/60)+' ч '+(m%60)+' м' : m+' мин'; };
+const hhmm = dir => { const m=/_(\d{2})-(\d{2})/.exec(dir||''); return m ? m[1]+':'+m[2] : '—'; };
+const media = s => '/media/box'+s.box+'/'+encodeURIComponent(s.dir_name);
+const todayIso = () => { const d=new Date(),p=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()); };
+// МЕСТНОЕ время в ISO-виде. toISOString() отдаёт UTC — отметки «просмотрено»
+// уезжали на 3 часа назад относительно start_time и заметок (пойман 31.07).
+const nowLocalIso = () => { const d=new Date(),p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'
+       + p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()); };
+
+// Кандидаты: новый формат plate_candidates [{text,votes,conf}] с fallback на старый
+function candidatesOf(s) {
+  if (Array.isArray(s.plate_candidates) && s.plate_candidates.length) return s.plate_candidates;
+  if (Array.isArray(s.plate_invalid_candidates))
+    return s.plate_invalid_candidates.map(c => ({text:c.text, votes:c.votes, conf:null}));
+  return [];
+}
+const bestValid = s => s.queue_reason === 'tie' || s.plate_role_unverified ? null : candidatesOf(s).filter(c => !c.review_only && PLATE_RE.test(c.text))
+  .sort((a,b) => b.votes - a.votes)[0] || null;
+
+// ── Классификация очереди (README, порядок приоритета) ──
+const REASONS = {
+  vehicle_change: {label:'в записи другая машина', cls:'b-badformat'},
+  possible_vehicle_change: {label:'проверить смену машины у ворот', cls:'b-badformat'},
+  plate_role: {label:'проверить тягач и прицеп', cls:'b-badformat'},
+  noplate:  {label:'номер не записан',  cls:'b-noplate'},
+  negplate: {label:'негатив при номере', cls:'b-negplate'},
+  badformat:{label:'формат не сходится', cls:'b-badformat'},
+  noocr:    {label:'более 15 мин без результата OCR', cls:'b-noocr'},
+  tie:      {label:'спорный номер · поровну голосов', cls:'b-badformat'},
+};
+function classify(s) {
+  return s.queue_reason || null;
+}
+const needsDecision = s => !!classify(s) && (!s.reviewed_at || classify(s) === 'vehicle_change');
+
+// ── Состояние ──
+let _all = [];            // все сессии дня (grouped)
+let _segments = [];       // архивные файлы объединённых заездов
+const visitByDir = dir => _all.find(s => s.dir_name === dir) || _segments.find(s => s.dir_name === dir);
+const truckRoleHint = 'Откройте кадр с номером и выберите «Сохранить для тягача» или «Сохранить для прицепа».';
+let _queue = [];          // очередь после фильтров
+let _selDir = null;
+let _showReviewed = false;
+const requestedDate = new URLSearchParams(location.search).get('date') || '';
+let requestedSession = new URLSearchParams(location.search).get('session');
+const requestedReview = new URLSearchParams(location.search).get('view') === 'review';
+let initialFrame = {dir:requestedSession, camera:new URLSearchParams(location.search).get('camera'),
+                    frame:Number(new URLSearchParams(location.search).get('frame'))};
+let frameUrlTimer;
+function archiveUrl(dir, review, camera, index) {
+  const url = new URL(location.href);
+  for (const key of ['session','view','camera','frame']) url.searchParams.delete(key);
+  if (dir) {
+    url.searchParams.set('date',dir.slice(0,10));
+    url.searchParams.set('session',dir);
+    if (review) url.searchParams.set('view','review');
+    if (camera && Number.isSafeInteger(index) && index >= 0) {
+      url.searchParams.set('camera',camera);
+      url.searchParams.set('frame',String(index+1));
+    }
+  }
+  return url;
+}
+function syncArchiveUrl(s, review) {
+  clearTimeout(frameUrlTimer);
+  const job = frameSession;
+  const same = job && job.session.dir_name === s?.dir_name && job.target === job.shown;
+  const href = archiveUrl(s?.dir_name,review,same ? job.camera : null,same ? job.shown : null).href;
+  if (location.href !== href) history.replaceState(history.state,'',href);
+}
+const reportDay = () => /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : todayIso();
+let _idleMin = null;      // простой боксов в рабочие часы, мин (считает renderTimeline)
+let _gapDur = null;       // длительность худшего провала, мин
+
+// ── Загрузка ──
+async function load() {
+  const day = reportDay();
+  $('queueDate').value = day;
+  try {
+    const r = await fetch('/api/sessions/range?from_date='+day+'&to_date='+day+'&grouped=0');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rows = await r.json();
+    if (!Array.isArray(rows) || rows.some(s => !Object.hasOwn(s, 'queue_reason')))
+      throw new Error('сервер вернул данные без статуса проверки');
+    _all = rows.filter(s => !s.merged_into);
+    _segments = rows.filter(s => s.merged_into);
+  } catch (e) {
+    $('qEmpty').textContent = 'Не удалось обновить очередь: ' + e.message;
+    $('qEmpty').style.display = 'block'; return;
+  }
+  _all.sort((a,b) => (a.dir_name||'').localeCompare(b.dir_name||''));
+  renderTimeline();   // первым: считает _idleMin и _gapDur для плитки простоя
+  renderTiles();
+  renderQueue();
+  if (requestedSession && !_selDir) {
+    const visit = visitByDir(requestedSession);
+    requestedSession = null;
+    if (visit) {
+      select(visit.dir_name);
+      if (requestedReview && _queue.some(s => s.dir_name === visit.dir_name)) rvOpen(visit.dir_name);
+      return;
+    }
+  }
+  if (_selDir) {
+    const s = visitByDir(_selDir);
+    if (s) renderPanel(s);
+    else {
+      _selDir = null;
+      if (!_rv.open) { openFrameSession(null); syncArchiveUrl(null,false); }
+      $('pEmpty').style.display = 'block';
+      $('pContent').style.display = 'none';
+    }
+  }
+}
+
+// ── Плитки сводки ──
+function renderTiles() {
+  const total = _all.filter(s => !s.merged_into && !s.is_dismissed).length;
+  const accepted = _all.filter(s => !s.merged_into && !s.is_dismissed && !s.is_negative
+    && (s.corrected_plate || s.plate_number || s.group_plate_number)
+    && (s.reviewed_at || classify(s) !== 'tie')).length;
+  const q = _all.filter(needsDecision).length;
+  const durs = _all.filter(s => !s.merged_into && !s.is_dismissed && !s.is_negative && s.duration_sec)
+    .map(s => s.duration_sec);
+  const avg = durs.length ? durs.reduce((a,b)=>a+b,0)/durs.length : 0;
+  const pct = total ? Math.round(accepted/total*100) : 0;
+  const t = $('tiles'); t.textContent = '';
+  const tile = (lbl, val, sub, color) => {
+    const d = document.createElement('div'); d.className = 'tile';
+    const l = document.createElement('div'); l.className = 'lbl'; l.textContent = lbl;
+    const row = document.createElement('div'); row.className = 'row';
+    const v = document.createElement('div'); v.className = 'val tnum'; v.textContent = val;
+    if (color) v.style.color = color;
+    const sb = document.createElement('div'); sb.className = 'sub'; sb.textContent = sub;
+    row.append(v, sb); d.append(l, row); t.appendChild(d);
+  };
+  tile('Сессий за день', String(total), 'в двух боксах');
+  tile('Номер принят', pct + '%', accepted + ' из ' + total, pct >= 80 ? 'var(--ok-t)' : 'var(--warn)');
+  tile('Требуют решения', String(q), 'в очереди', q > 0 ? 'var(--warn)' : 'var(--ok-t)');
+  tile('Средняя мойка', fmtDur(avg), 'по всем сессиям');
+  if (_idleMin != null)
+    tile('Простой боксов', fmtDur(_idleMin * 60),
+         _gapDur ? 'включая провал ' + fmtDur(_gapDur * 60) : 'в рабочие часы',
+         _gapDur ? 'var(--warn2)' : null);
+  $('tabCount').textContent = q;
+  $('qCount').textContent = q;
+}
+
+// ── Очередь ──
+function chipEl(c, clickable, onPick) {
+  const b = document.createElement(clickable ? 'button' : 'span');
+  b.className = 'chip ' + (PLATE_RE.test(c.text) ? 'v' : 'i');
+  b.textContent = c.text;
+  b.title = 'Показать кадр, на котором OCR прочитал ' + c.text;
+  b.dataset.plate = c.text;
+  b.dataset.source = c.camera || '';
+  const m = document.createElement('span'); m.className = 'm';
+  m.textContent = '×' + c.votes + (c.conf != null ? ' · ' + Math.round(c.conf*100) + '%' : '');
+  b.appendChild(m);
+  if (c.camera && frameCameras[c.camera]) {
+    const cam = document.createElement('span'); cam.className = 'source'; cam.textContent = ' · ' + frameCameras[c.camera];
+    b.appendChild(cam);
+  }
+  if (clickable && onPick) b.addEventListener('click', e => { e.stopPropagation(); onPick(c); });
+  return b;
+}
+
+function renderQueue() {
+  const qRaw = _all.filter(s => _showReviewed ? s.reviewed_at && !s.merged_into && !needsDecision(s) : needsDecision(s));
+  const term = normPlate($('qSearch').value.trim());
+  _queue = qRaw.filter(s => {
+    if (!term) return true;
+    const hay = [s.corrected_plate, s.plate_number, s.trailer_plate, ...candidatesOf(s).map(c => c.text)]
+      .filter(Boolean).map(normPlate);
+    return hay.some(h => h.includes(term));
+  });
+  const list = $('qList'); list.textContent = '';
+  $('reviewBtn').disabled = _queue.length === 0;
+  $('qEmpty').style.display = _queue.length ? 'none' : 'block';
+  $('qEmpty').textContent = qRaw.length
+    ? 'Ничего не найдено по фильтру'
+    : _showReviewed ? 'Нет записей с отметкой оператора' : 'Открытых вопросов за этот день нет';
+  for (const s of _queue) {
+    const reason = classify(s);
+    const row = document.createElement('div');
+    row.className = 'row-sess' + (s.dir_name === _selDir ? ' sel' : '');
+    row.dataset.dir = s.dir_name;
+
+    const im = document.createElement('img'); im.className = 'rthumb'; im.loading = 'lazy';
+    if (s.has_thumbnail) im.src = media(s) + '/thumbnail.jpg';
+    im.onerror = () => { im.removeAttribute('src'); };
+    row.appendChild(im);
+
+    const when = document.createElement('div'); when.className = 'rwhen';
+    const t = document.createElement('div'); t.className = 't tnum'; t.textContent = hhmm(s.dir_name);
+    if (s.reviewed_at) { const d = document.createElement('span'); d.className = 'seen'; d.title = 'просмотрено'; t.appendChild(d); }
+    const m = document.createElement('div'); m.className = 'm';
+    m.textContent = 'Бокс ' + s.box + ' · ' + fmtDur(s.duration_sec);
+    when.append(t, m); row.appendChild(when);
+
+    const crop = document.createElement('div'); crop.className = 'rcrop';
+    const plate = s.corrected_plate || s.plate_number;
+    const ci = document.createElement('img'); ci.loading = 'lazy';
+    ci.src = media(s) + '/plate_crop.jpg';
+    ci.onerror = () => { crop.textContent = ''; const n = document.createElement('span');
+      n.className = 'none'; n.textContent = 'нет кропа'; crop.appendChild(n); };
+    crop.appendChild(ci); row.appendChild(crop);
+
+    const chips = document.createElement('div'); chips.className = 'rchips';
+    const cands = candidatesOf(s);
+    if (cands.length) cands.slice(0,4).forEach(c =>
+      chips.appendChild(chipEl(c, true, c => inspectCandidate(s, c))));
+    else { const n = document.createElement('span'); n.className = 'none';
+      n.textContent = 'OCR не дал кандидатов'; chips.appendChild(n); }
+    row.appendChild(chips);
+
+    const badge = document.createElement('span');
+    badge.className = 'rbadge ' + (reason ? REASONS[reason].cls : '');
+    badge.textContent = s.reviewed_at && !needsDecision(s) ? 'проверено' : REASONS[reason].label;
+    row.appendChild(badge);
+
+    for (const report of s.vehicle_change_reports || []) {
+      if (report.status !== 'pending') continue;
+      const link = document.createElement('a');
+      link.href = archiveUrl(report.dir_name,false,report.camera,report.frame_index);
+      link.textContent = 'Открыть отметку · ' + frameCameras[report.camera] + ' · ' + elapsedText(report.seconds);
+      link.addEventListener('click', e => e.stopPropagation());
+      chips.appendChild(link);
+    }
+    if (s.boundary_windows?.length) {
+      const times = document.createElement('span');
+      times.textContent = 'По часам камер · ' + s.boundary_windows.map(w => w.from + '–' + w.to).join(', ');
+      chips.appendChild(times);
+    }
+    row.addEventListener('click', () => select(s.dir_name));
+    list.appendChild(row);
+  }
+}
+
+// ── Выбор и панель ──
+function select(dir) {
+  _selDir = dir;
+  const s = visitByDir(dir);
+  if (!s) return;
+  document.querySelectorAll('.row-sess').forEach(r =>
+    r.classList.toggle('sel', r.dataset.dir === (s.merged_into || dir)));
+  renderPanel(s);
+  if (!_rv.open) syncArchiveUrl(s,false);
+  if (matchMedia('(max-width:1100px)').matches) {
+    const panel = $('panel');
+    const rect = panel.getBoundingClientRect();
+    const bar = document.querySelector('.topbar');
+    const top = getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().bottom : 0;
+    if (rect.top >= innerHeight - 100 || $('pFrame').getBoundingClientRect().bottom <= top + 80) {
+      panel.focus({preventScroll:true});
+      panel.scrollIntoView({block:'start'});
+    }
+  }
+}
+
+// One request in flight per viewer. Fast steps and a dragged slider keep only
+// the latest target. A session switch cancels pending work and drops old images.
+let frameSession = null;
+const frameCameras = {front:'Передняя', rear:'Задняя', grid:'Обе камеры'};
+const roleCaption = s => s.corrected_plate ? 'Основной номер' : 'Основной номер OCR';
+
+function setFrameZoom(native) {
+  $('frameStage').classList.toggle('native', native);
+  $('frameZoom').setAttribute('aria-pressed', String(native));
+  if (!native) $('frameStage').scrollTo(0, 0);
+}
+
+function showFramePlaceholder(s) {
+  const img = $('pFrame');
+  $('frameStage').setAttribute('aria-busy', 'false');
+  if (s && s.has_thumbnail) {
+    img.src = media(s) + '/thumbnail.jpg';
+    img.alt = 'Миниатюра записи';
+  } else {
+    img.removeAttribute('src');
+    img.alt = '';
+  }
+  $('framePosition').textContent = '';
+  $('frameZoom').hidden = true;
+  setFrameZoom(false);
+}
+
+function openFrameSession(s, force = false) {
+  const key = s ? media(s) : '';
+  if (!force && frameSession && frameSession.key === key) {
+    frameSession.session = s;
+    return;
+  }
+  if (frameSession) {
+    stopPlayback(frameSession);
+    frameSession.evidenceRequest?.abort();
+    frameSession.pendingRead?.abort();
+    frameSession.cancel.abort();
+    clearTimeout(frameSession.timer);
+    if (frameSession.url) URL.revokeObjectURL(frameSession.url);
+  }
+  frameSession = null;
+  $('frameEditor').reset();
+  $('frameEvidence').replaceChildren();
+  $('frameSeekControls').hidden = true;
+  $('frameSeekTime').value = $('frameSeekError').textContent = '';
+  $('frameWheel').value = '';
+  $('frameDeparture').disabled = true;
+  $('frameVehicleChange').disabled = true;
+  $('frameRoleActions').hidden = !s || !needsRole(s);
+  $('frameRead').textContent = 'Прочитать номер с кадра';
+  $('frameOptions').replaceChildren();
+  $('frameOcrStatus').textContent = '';
+  $('frameEditor').hidden = !_rv.open;
+  $('rvManualBtn').disabled = $('frameRead').disabled = true;
+  showFramePlaceholder(s);
+  $('frameSources').replaceChildren();
+  $('frameBookmarks').hidden = $('frameMarkForm').hidden = true;
+  $('frameMarks').replaceChildren();
+  $('framePins').replaceChildren();
+  $('frameMarkStatus').textContent = '';
+  $('frameSteps').hidden = $('frameTimeline').hidden = $('frameRetry').hidden = true;
+  $('frameStatus').textContent = '';
+  if (!s) return;
+  const job = {session:s, key, sources:{}, camera:null, target:0, shown:null,
+               cancel:new AbortController(), busy:false, timer:0, url:null, play:null, marks:[], edit:null, marksLoaded:false,
+               marksPath:'/api/sessions/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/frame-marks'};
+  frameSession = job;
+  job.sourcesReady = readFrameSources(job);
+  readMarks(job);
+}
+
+async function readFrameSources(job) {
+  $('frameStatus').textContent = 'Открываем запись…';
+  try {
+    const s = job.session;
+    const path = '/api/sessions/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/frames';
+    const r = await fetch(path, {signal:job.cancel.signal});
+    if (!r.ok) throw new Error();
+    const sources = await r.json();
+    if (frameSession !== job) return;
+    for (const [cam, label] of Object.entries(frameCameras)) {
+      const info = sources[cam];
+      if (!info || !Number.isSafeInteger(info.frames) || info.frames < 1 || !(info.fps > 0)) continue;
+      job.sources[cam] = info;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.camera = cam;
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        if (job.camera !== cam) { resetEvidence(job); job.departOnPause = null; selectFrameCamera(job, cam); }
+      });
+      $('frameSources').appendChild(button);
+    }
+    const first = Object.keys(job.sources)[0];
+    const anchor = initialFrame?.dir === s.dir_name ? initialFrame : null;
+    if (anchor) initialFrame = null;
+    if (anchor && job.sources[anchor.camera] && Number.isSafeInteger(anchor.frame) && anchor.frame >= 1
+        && anchor.frame <= job.sources[anchor.camera].frames) selectFrameCamera(job,anchor.camera,anchor.frame-1);
+    else if (first) selectFrameCamera(job, first);
+    else {
+      $('frameStatus').textContent = s.has_thumbnail ? 'Видео недоступно. Показана миниатюра записи.' : 'Видео недоступно.';
+      $('frameRetry').hidden = false;
+    }
+  } catch (error) {
+    if (frameSession !== job) return;
+    $('frameStatus').textContent = 'Не удалось открыть архивную запись.';
+    $('frameRetry').hidden = false;
+  }
+}
+
+function selectFrameCamera(job, camera, frame = null) {
+  if (frameSession !== job || job.camera === camera) return;
+  const seconds = job.camera ? job.target / job.sources[job.camera].fps : 0;
+  clearFrameReading(job);
+  stopPlayback(job);
+  job.camera = camera;
+  job.shown = null;
+  if (job.url) { URL.revokeObjectURL(job.url); job.url = null; }
+  showFramePlaceholder(null);
+  $('frameSources').querySelectorAll('button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.camera === camera)));
+  $('frameTimeline').max = job.sources[camera].frames;
+  $('frameSteps').hidden = $('frameTimeline').hidden = $('frameBookmarks').hidden = $('frameSeekControls').hidden = false;
+  renderMarks(job);
+  requestFrame(frame ?? Math.round(seconds * job.sources[camera].fps));
+}
+
+function elapsedText(seconds) {
+  const ms = Math.round(seconds * 1000);
+  return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
+    + ',' + String(ms % 1000).padStart(3, '0');
+}
+const frameTime = (index, fps) => elapsedText(index / fps);
+
+function showPosition(job) {
+  const {fps, frames} = job.sources[job.camera];
+  $('framePosition').textContent = 'Запись ' + hhmm(job.session.dir_name) + ' · ' + frameCameras[job.camera] + ' · '
+    + frameTime(job.target, fps) + ' / ' + elapsedText(frames / fps)
+    + '  ·  Кадр ' + (job.target+1) + ' из ' + frames;
+}
+
+function setFrameTarget(job, index) {
+  const {frames, fps} = job.sources[job.camera];
+  job.target = Math.max(0, Math.min(frames - 1, index));
+  const n = job.target + 1;
+  $('frameTimeline').value = n;
+  $('frameTimeline').setAttribute('aria-valuetext', 'Кадр ' + n + ' из ' + frames + ', ' + frameTime(job.target, fps));
+  $('framePrev').disabled = n === 1;
+  $('frameNext').disabled = n === frames;
+}
+
+function requestFrame(index, delay = 0) {
+  const job = frameSession;
+  if (!job || !job.camera) return;
+  stopPlayback(job);
+  closeMarkForm(job);
+  const previous = job.target;
+  setFrameTarget(job, index);
+  if (job.target !== previous) job.jump = null;
+  job.readOnPause = false;
+  if (job.target !== previous && (job.proof || job.pendingRead || job.typed || $('frameOcrStatus').textContent
+      || $('rvManual').value)) clearFrameReading(job);
+  if (job.shown !== null) $('frameZoom').hidden = false;
+  $('frameMark').disabled = job.target !== job.shown;
+  updateDeparture(job);
+  $('frameRead').disabled = job.target !== job.shown || !!job.pendingRead || !!job.savingPlate;
+  $('frameStage').setAttribute('aria-busy', String(job.shown !== job.target));
+  if (job.shown === job.target) showPosition(job);
+  $('frameRetry').hidden = true;
+  $('frameStatus').textContent = '';
+  clearTimeout(job.timer);
+  if (delay && job.target !== job.shown) showPosition(job);
+  if (job.target !== previous && job.departOnPause?.index !== job.target) job.departOnPause = null;
+  job.timer = setTimeout(() => loadFrame(job), delay);
+}
+
+async function loadFrame(job) {
+  if (frameSession !== job || job.busy || job.target === job.shown) return;
+  job.busy = true;
+  const index = job.target, cam = job.camera, s = job.session;
+  const sameTarget = () => frameSession === job && job.camera === cam && job.target === index;
+  let url;
+  try {
+    const r = await fetch('/frames/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/' + cam + '/' + index + '.png',
+                          {signal:job.cancel.signal});
+    if (!r.ok) throw new Error();
+    url = URL.createObjectURL(await r.blob());
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    if (!sameTarget()) return;
+    img.id = 'pFrame'; img.className = 'frame';
+    img.alt = frameCameras[cam] + ' · кадр ' + (index + 1);
+    $('pFrame').replaceWith(img);
+    if (job.url) URL.revokeObjectURL(job.url);
+    job.url = url; url = null;
+    job.shown = index;
+    job.etag = r.headers.get('etag');
+    clearTimeout(frameUrlTimer);
+    frameUrlTimer = setTimeout(() => {
+      if (sameTarget() && !job.play) syncArchiveUrl(s,_rv.open);
+    },200);
+    $('frameMark').disabled = false;
+    updateDeparture(job);
+    $('frameRead').disabled = !!job.pendingRead || !!job.savingPlate;
+    if (job.edit?.camera === cam && job.edit.index === index && !job.writing) $('frameSave').disabled = false;
+    showPosition(job);
+    $('frameZoom').hidden = false;
+    $('frameStatus').textContent = '';
+    $('frameRetry').hidden = true;
+    finishCandidateJump(job);
+    if (job.readOnPause) {
+      job.readOnPause = false;
+      readFrameNumber();
+    }
+    if (job.departOnPause?.cam === cam && job.departOnPause?.index === index) {
+      const purpose = job.departOnPause.purpose;
+      job.departOnPause = null;
+      toggleFrameEvent(purpose);
+    }
+  } catch (error) {
+    if (sameTarget()) {
+      $('frameStatus').textContent = 'Не удалось прочитать кадр ' + (index + 1) + '.';
+      $('frameRetry').hidden = false;
+    }
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    job.busy = false;
+    if (sameTarget()) $('frameStage').setAttribute('aria-busy', 'false');
+    else if (frameSession === job) loadFrame(job);
+  }
+}
+
+function stopPlayback(job) {
+  const play = job.play;
+  if (!play) return;
+  job.play = null;
+  play.cancel.abort();
+  clearTimeout(play.timeout);
+  const video = $('frameVideo');
+  if (play.callback != null) video.cancelVideoFrameCallback(play.callback);
+  video.pause(); video.hidden = true;
+  video.removeAttribute('src'); video.load();
+  $('pFrame').hidden = false;
+  $('framePlay').textContent = '▶ Пуск';
+  $('framePlay').setAttribute('aria-label', 'Воспроизвести');
+}
+
+function pauseAtVideoFrame() {
+  const job = frameSession;
+  if (job?.play) requestFrame(job.target);
+}
+
+async function startPlayback() {
+  const job = frameSession;
+  if (!job?.camera || job.target !== job.shown) return;
+  const video = $('frameVideo'), {fps, frames} = job.sources[job.camera];
+  const start = job.target === frames - 1 ? 0 : job.target;
+  closeMarkForm(job);
+  resetEvidence(job);
+  clearFrameReading(job);
+  const play = {cancel:new AbortController(), origin:0, callback:null, timeout:0};
+  job.play = play;
+  const signal = play.cancel.signal;
+  const failed = () => {
+    if (job.play !== play) return;
+    stopPlayback(job);
+    requestFrame(job.target);
+    $('frameStatus').textContent = 'Видео не воспроизводится. Используйте полосу и кнопки кадра.';
+  };
+  play.timeout = setTimeout(failed, 8000);
+  video.addEventListener('error', failed, {once:true, signal});
+  video.addEventListener('ended', pauseAtVideoFrame, {once:true, signal});
+  $('framePlay').setAttribute('aria-label', 'Пауза');
+  $('framePlay').textContent = 'Ⅱ Пауза';
+  $('frameVehicleChange').disabled = $('frameDeparture').disabled = $('frameRead').disabled = $('frameMark').disabled = true;
+  setFrameZoom(false);
+  $('frameZoom').hidden = true;
+  $('frameStatus').textContent = 'Открываем видео…';
+  try {
+    const ready = new Promise(resolve => video.addEventListener('loadeddata', resolve, {once:true, signal}));
+    video.preload = 'auto';
+    video.src = job.key + '/' + job.camera + '.mp4';
+    video.load();
+    await Promise.race([ready, new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}))]);
+    if (job.play !== play) return;
+    // B-frames in the recorder's MP4 can put the first displayed frame at 0.400s.
+    play.origin = video.currentTime;
+    const endTime = Math.max(play.origin, video.duration - .001);
+    video.currentTime = Math.min(endTime, play.origin + (start + .25) / fps);
+    video.playbackRate = Number($('frameSpeed').value);
+    video.hidden = false;
+    $('pFrame').hidden = true;
+    const update = seconds => {
+      if (job.play !== play) return;
+      const i = Math.round((seconds - play.origin) * fps);
+      setFrameTarget(job, i);
+      showPosition(job);
+      $('frameRead').disabled = !!job.savingPlate;
+      $('frameMark').disabled = false;
+      updateDeparture(job);
+    };
+    if (video.requestVideoFrameCallback) {
+      const presented = (_, meta) => {
+        if (job.play !== play) return;
+        update(meta.mediaTime);
+        play.callback = video.requestVideoFrameCallback(presented);
+      };
+      play.callback = video.requestVideoFrameCallback(presented);
+    } else video.addEventListener('timeupdate', () => update(video.currentTime - .5 / fps), {signal});
+    await video.play();
+    if (job.play === play) {
+      clearTimeout(play.timeout);
+      $('frameStatus').textContent = '';
+    }
+  } catch (error) { failed(); }
+}
+
+const markLabels = {plate:'Читается номер', vehicle:'Вид машины', other:'Другое', departure:'Машина выехала',vehicle_change:'Другая машина'};
+const needsRole = s => s.vehicle_class === 'truck' || !!s.plate_role_unverified;
+const roleName = {tractor:'Тягач / грузовик', trailer:'Прицеп', vehicle:'Машина'};
+const plateSummary = s => (needsRole(s) ? roleCaption(s) + ' · ' + (s.corrected_plate || s.plate_number || 'номер не указан') : '')
+  + (s.trailer_plate ? (needsRole(s) ? '   ·   ' : '') + 'Прицеп · ' + s.trailer_plate : '');
+
+function resetEvidence(job) {
+  if (!job.evidence && !job.evidenceRequest) return;
+  job.evidenceRequest?.abort();
+  job.evidenceRequest = job.evidence = job.jump = null;
+  highlightCandidate(job);
+  $('frameEvidence').replaceChildren();
+  renderMarks(job);
+}
+
+function highlightCandidate(job) {
+  const active = job.evidence?.candidate;
+  for (const button of document.querySelectorAll('#pChips [data-plate],#rvCands [data-plate],.row-sess.sel [data-plate]')) {
+    button.setAttribute('aria-pressed',String(!!active && button.dataset.plate === active.text
+      && button.dataset.source === (active.camera || '')));
+  }
+}
+
+async function inspectCandidate(s, candidate) {
+  if (!_rv.open && (!frameSession || frameSession.key !== media(s))) select(s.dir_name);
+  const job = frameSession;
+  if (job?.key !== media(s) || job.savingPlate) return;
+  if (job.play) pauseAtVideoFrame();
+  resetEvidence(job);
+  clearFrameReading(job);
+  if (matchMedia('(max-width:1100px)').matches) $('frameStage').scrollIntoView({block:'center',behavior:'instant'});
+  const controller = new AbortController();
+  job.evidenceRequest = controller;
+  const current = () => frameSession === job && job.evidenceRequest === controller;
+  const el = $('frameEvidence');
+  el.textContent = 'Ищем кадр · ' + candidate.text;
+  try {
+    const path = '/api/sessions/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/candidate-frames?text='
+      + encodeURIComponent(candidate.text);
+    const r = await fetch(path, {signal:controller.signal});
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    await job.sourcesReady;
+    if (!current()) return;
+    const refs = data.frames.filter(f => (!candidate.camera || candidate.camera === f.camera)
+      && job.sources[f.camera] && Number.isSafeInteger(f.frame_index) && f.frame_index >= 0
+      && f.frame_index < job.sources[f.camera].frames);
+    job.evidence = {candidate, refs, position:0};
+    highlightCandidate(job);
+    if (!refs.length) {
+      el.textContent = candidate.text + ' · Для этого варианта в архиве нет привязки к кадру.';
+      updatePlateActions();
+      return;
+    }
+    gotoCandidateFrame(job, 0);
+  } catch (error) {
+    if (current()) el.textContent = 'Не удалось получить кадры для ' + candidate.text + '. Нажмите на вариант ещё раз.';
+  } finally {
+    if (current()) job.evidenceRequest = null;
+  }
+}
+
+function gotoCandidateFrame(job, position) {
+  const evidence = job.evidence;
+  const ref = evidence.refs[position];
+  evidence.position = position;
+  const index = ref.frame_index, cam = ref.camera;
+  if (job.camera !== cam) selectFrameCamera(job, cam, index);
+  else requestFrame(index);
+  job.jump = {evidence, cam, index};
+  const el = $('frameEvidence');
+  el.replaceChildren();
+  const label = document.createElement('span');
+  label.textContent = evidence.candidate.text + ' · ' + frameCameras[cam] + ' · ' + frameTime(index,job.sources[cam].fps)
+    + ' · кадр ' + (index+1) + (ref.kind === 'recovered' ? ' · по архивному видео' : '');
+  el.appendChild(label);
+  if (evidence.refs.length > 1) {
+    const b = document.createElement('button'); b.type = 'button';
+    b.textContent = 'Следующий кадр · ' + (position+1) + ' из ' + evidence.refs.length;
+    b.addEventListener('click', () => gotoCandidateFrame(job,(position+1) % evidence.refs.length));
+    el.appendChild(b);
+  }
+  renderMarks(job);
+  finishCandidateJump(job);
+}
+
+function finishCandidateJump(job) {
+  const jump = job.jump;
+  if (!jump || jump.evidence !== job.evidence || job.camera !== jump.cam || job.shown !== jump.index
+      || job.target !== jump.index || job.play) return;
+  job.jump = null;
+  const text = jump.evidence.candidate.text;
+  const reference = jump.evidence.refs[jump.evidence.position];
+  const reading = reference.reading || text;
+  prepareFrameProof(job, reading);
+  const box = reference.bbox;
+  const source = $('pFrame');
+  $('frameOptions').replaceChildren();
+  if (Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)) {
+    const x = Math.max(0, Math.floor(box[0]) - 3), y = Math.max(0, Math.floor(box[1]) - 2);
+    const width = Math.min(source.naturalWidth, Math.ceil(box[2]) + 3) - x;
+    const height = Math.min(source.naturalHeight, Math.ceil(box[3]) + 2) - y;
+    if (width > 0 && height > 0) {
+      const crop = document.createElement('canvas');
+      crop.width = width; crop.height = height;
+      crop.setAttribute('role', 'img');
+      crop.setAttribute('aria-label', 'Номер на выбранном кадре ' + (job.shown+1));
+      crop.getContext('2d').drawImage(source, x,y,width,height, 0,0,width,height);
+      $('frameOptions').appendChild(crop);
+    }
+  }
+  if (!job.typed) $('rvManual').value = text;
+  $('frameOcrStatus').textContent = (reading === text ? 'Вариант из записи · ' + text
+    : 'На кадре OCR прочитал ' + reading + ' · общий вариант ' + text) + ' · ' + frameCameras[job.camera] + ' · кадр ' + (job.shown+1);
+  $('frameEditor').hidden = false;
+  updatePlateActions();
+}
+
+function prepareFrameProof(job, reading = null) {
+  const s = job.session;
+  job.proof = {path:'/api/sessions/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/frames/' + job.camera
+                    + '/' + job.shown, cam:job.camera, index:job.shown, etag:job.etag, reading,
+               expected:s.corrected_plate || null, expectedTrailer:s.trailer_plate || null};
+}
+
+function closeMarkForm(job) {
+  job.edit = null;
+  $('frameMarkForm').hidden = true;
+}
+
+function renderMarks(job) {
+  const list = $('frameMarks'), pins = $('framePins');
+  list.replaceChildren(); pins.replaceChildren();
+  for (const mark of job.marks) {
+    if (mark.purpose === 'vehicle_change' && mark.status === 'resolved' && mark.resolved_dir) {
+      const wrap = document.createElement('div'); wrap.className = 'change-marker';
+      const link = document.createElement('a');
+      link.href = archiveUrl(mark.resolved_dir,false,mark.resolved_camera,mark.resolved_frame_index);
+      link.textContent = 'Открыть второй заезд';
+      wrap.append('Заезды разделены · ' + elapsedText(mark.seconds), link);
+      list.appendChild(wrap);
+      continue;
+    }
+    const info = job.sources[mark.camera];
+    const valid = info && mark.frame_index < info.frames;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = elapsedText(mark.seconds) + ' · ' + frameCameras[mark.camera]
+      + ' · ' + (mark.confirmed_plate && mark.role ? roleName[mark.role] : markLabels[mark.purpose])
+      + (mark.confirmed_plate ? ' · ' + mark.confirmed_plate : '')
+      + (mark.note ? ' — ' + mark.note : '')
+      + (mark.purpose === 'vehicle_change' ? (mark.status === 'resolved' ? ' · разобрано' : ' · на разборе') : '');
+    button.disabled = !valid;
+    button.addEventListener('click', () => {
+      resetEvidence(job);
+      if (job.camera === mark.camera) requestFrame(mark.frame_index);
+      else selectFrameCamera(job, mark.camera, mark.frame_index);
+    });
+    if (mark.purpose === 'vehicle_change') {
+      const wrap = document.createElement('div'); wrap.className = 'change-marker';
+      const link = document.createElement('a');
+      link.href = archiveUrl(job.session.dir_name,false,mark.camera,mark.frame_index);
+      link.textContent = 'Ссылка на кадр';
+      wrap.append(button,link); list.appendChild(wrap);
+    } else list.appendChild(button);
+    if (valid && mark.camera === job.camera) {
+      const pin = document.createElement('i'); pin.className = mark.purpose;
+      pin.style.left = (100 * mark.frame_index / Math.max(1, info.frames-1)) + '%';
+      pins.appendChild(pin);
+    }
+  }
+  for (const f of job.evidence?.refs || []) {
+    if (f.camera !== job.camera) continue;
+    const pin = document.createElement('i'); pin.className = 'ocr-hit';
+    pin.style.left = (100 * f.frame_index / Math.max(1,job.sources[f.camera].frames-1)) + '%';
+    pins.appendChild(pin);
+  }
+  updateDeparture(job);
+}
+
+async function readMarks(job) {
+  try {
+    const r = await fetch(job.marksPath, {signal:job.cancel.signal});
+    if (!r.ok) throw new Error();
+    const marks = await r.json();
+    if (frameSession === job) {
+      job.marksLoaded = true;
+      if (!job.changedMarks) job.marks = marks;
+      renderMarks(job);
+    }
+  } catch (error) {
+    if (frameSession === job) {
+      $('frameMarkStatus').textContent = 'Не удалось загрузить метки. ';
+      const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Повторить';
+      retry.onclick = () => { $('frameMarkStatus').textContent = ''; readMarks(job); };
+      $('frameMarkStatus').appendChild(retry);
+    }
+  }
+}
+
+function clearFrameReading(job) {
+  job.pendingRead?.abort();
+  job.pendingRead = null;
+  job.proof = null;
+  job.conflict = false;
+  job.readOnPause = false;
+  $('frameOptions').replaceChildren();
+  $('frameRead').textContent = 'Прочитать номер с кадра';
+  if (!job.typed) $('rvManual').value = '';
+  $('frameOcrStatus').textContent = job.typed ? 'Сохранён ваш черновик ручного ввода.' : '';
+  $('frameEditor').hidden = !_rv.open && !job.typed;
+  updatePlateActions();
+}
+
+function updatePlateActions() {
+  const job = frameSession;
+  const value = normPlate($('rvManual').value.trim());
+  const valid = /^[A-ZА-Я0-9]{5,12}$/.test(value);
+  const roleNeeded = job && needsRole(job.session);
+  $('frameRoleActions').hidden = !roleNeeded;
+  $('rvManualBtn').hidden = !!roleNeeded;
+  const blocked = !valid || !!job?.savingPlate || !!job?.pendingRead || !!job?.conflict
+    || (roleNeeded && (!job.camera || job.target !== job.shown || !!job.play)) || !!job?.jump;
+  $('rvManualBtn').disabled = blocked;
+  for (const button of $('frameRoleActions').children) button.disabled = blocked;
+  if (!_rv.open || !rvCur()) return;
+  const s = rvCur(), bv = bestValid(s);
+  const negative = s.is_negative && (s.corrected_plate || s.plate_number);
+  const draft = !!(job?.proof || value);
+  $('rvAccept').disabled = draft ? $('rvManualBtn').disabled : !!job?.evidence || !negative && (!bv || !!s.corrected_plate);
+  $('rvAcceptLbl').textContent = draft ? (value ? roleNeeded ? 'Выбрать, чей номер' : 'Принять ' + value : 'Введите номер')
+    : job?.evidence ? 'Выберите кадр с номером' : negative ? 'Снять негатив' : s.corrected_plate ? 'Сохранён ' + s.corrected_plate
+    : bv ? (roleNeeded ? 'Посмотреть ' : 'Принять ') + bv.text
+    : s.queue_reason === 'tie' ? 'Выберите вариант номера' : 'Принять — нет кандидата';
+}
+
+function chooseFrameReading(job, candidate) {
+  job.proof.reading = candidate.text;
+  job.typed = false;
+  $('rvManual').value = candidate.text;
+  for (const button of $('frameOptions').children)
+    button.setAttribute('aria-pressed', String(button.dataset.plate === candidate.text));
+  updatePlateActions();
+}
+
+async function readFrameNumber() {
+  const job = frameSession;
+  if (!job?.camera || job.savingPlate || job.pendingRead) return;
+  if (job.play) {
+    pauseAtVideoFrame();
+    if (job.target !== job.shown) { job.readOnPause = true; return; }
+  }
+  if (job.shown !== job.target) return;
+  const cam = job.camera, index = job.shown, s = job.session;
+  resetEvidence(job);
+  const controller = new AbortController();
+  const opener = document.activeElement;
+  job.pendingRead = controller;
+  job.conflict = false;
+  $('frameRead').disabled = true;
+  $('frameRead').textContent = 'OCR читает кадр…';
+  $('frameEditor').hidden = false;
+  if (!job.typed) $('rvManual').value = '';
+  $('frameOptions').replaceChildren();
+  const label = frameCameras[cam] + ' · ' + frameTime(index, job.sources[cam].fps) + ' · кадр ' + (index+1);
+  const path = '/api/sessions/' + s.box + '/' + encodeURIComponent(s.dir_name) + '/frames/' + cam + '/' + index;
+  prepareFrameProof(job);
+  $('frameOcrStatus').textContent = label + '. OCR читает номер…';
+  updatePlateActions();
+  const current = () => frameSession === job && job.pendingRead === controller;
+  try {
+    const r = await fetch(path + '/ocr', {method:'POST', signal:controller.signal,
+      headers:job.etag ? {'If-Match':job.etag} : {}});
+    const data = await r.json();
+    if (!current()) return;
+    if (!r.ok) throw new Error(data.error || 'OCR недоступен. Повторите попытку.');
+    if (data.camera !== cam || data.index !== index || data.dir_name !== s.dir_name || data.box !== s.box)
+      throw new Error('Кадр изменился. Запросите чтение ещё раз.');
+    const options = data.candidates;
+    for (const candidate of options) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'frame-option'; button.dataset.plate = candidate.text;
+      button.setAttribute('aria-pressed','false');
+      if (candidate.crop_png) {
+        const image = new Image(); image.alt = ''; image.src = 'data:image/png;base64,' + candidate.crop_png;
+        button.appendChild(image);
+      }
+      button.append(document.createTextNode(candidate.text));
+      button.addEventListener('click', () => chooseFrameReading(job, candidate));
+      $('frameOptions').appendChild(button);
+    }
+    if (options.length === 1) {
+      if (!job.typed) chooseFrameReading(job, options[0]);
+      else job.proof.reading = options[0].text;
+    }
+    const message = !options.length ? 'Номер не прочитан. Смените кадр или введите номер.'
+      : options.length > 1 ? 'В кадре несколько номеров. Выберите нужный.'
+      : needsRole(s) ? 'Проверьте номер и нажмите, для кого его сохранить.'
+      : job.typed ? 'Сверьте свой ввод с результатом OCR.' : 'Сверьте номер и сохраните.';
+    $('frameOcrStatus').textContent = label + '. ' + message;
+    if ((opener === $('frameRead') || opener === $('frameMark'))
+        && (document.activeElement === opener || document.activeElement === document.body)) {
+      const next = options.length > 1 ? $('frameOptions').firstElementChild : $('rvManual');
+      next.focus();
+    }
+  } catch (error) {
+    if (current()) $('frameOcrStatus').textContent = label + '. ' + error.message;
+  } finally {
+    if (current()) {
+      job.pendingRead = null;
+      $('frameRead').disabled = false;
+      $('frameRead').textContent = 'Прочитать номер с кадра';
+      updatePlateActions();
+    }
+  }
+}
+
+async function saveFrameNumber(chosenRole) {
+  const job = frameSession, s = job?.session;
+  const plate = normPlate($('rvManual').value.trim());
+  if (!s || $('rvManualBtn').disabled || !plate) return;
+  const role = needsRole(s) ? chosenRole : 'vehicle';
+  if (needsRole(s) && !['tractor','trailer'].includes(role)) {
+    $('frameEditor').hidden = false;
+    $('frameOcrStatus').textContent = 'Чей номер ' + plate + '? Выберите кнопку сохранения ниже.';
+    $('frameRoleActions').firstElementChild.focus();
+    return;
+  }
+  if (!job.proof && needsRole(s)) {
+    if (job.target !== job.shown || job.play || !job.camera) return;
+    prepareFrameProof(job);
+  }
+  const proof = job.proof;
+  if (!proof) {
+    if (_rv.open) return rvAct('accept', plate);
+    if (confirmPlate(plate) && await patch(s, {corrected_plate:plate})) {
+      if (frameSession === job) { job.typed = false; clearFrameReading(job); }
+    }
+    return;
+  }
+  if (!(role === 'trailer' && /^[АВЕКМНОРСТУХ]{2}\d{6,7}$/.test(plate)) && !confirmPlate(plate)) return;
+  job.savingPlate = true;
+  $('frameRead').disabled = true;
+  updatePlateActions();
+  try {
+    const headers = {'Content-Type':'application/json'};
+    if (proof.etag) headers['If-Match'] = proof.etag;
+    const r = await fetch(proof.path + '/plate', {method:'PUT', headers,
+      body:JSON.stringify({plate, role, reading:proof.reading, expected:role === 'trailer' ? proof.expectedTrailer : proof.expected})});
+    const d = await r.json();
+    if (!r.ok) {
+      if (r.status === 409 && frameSession === job) {
+        job.conflict = true;
+        await load();
+        const fresh = visitByDir(s.dir_name);
+        if (fresh) Object.assign(job.session,{corrected_plate:fresh.corrected_plate,trailer_plate:fresh.trailer_plate});
+      }
+      throw new Error(d.error || 'Повторите сохранение.');
+    }
+    Object.assign(s, d.fields);
+    if (frameSession === job) Object.assign(job.session, d.fields);
+    if (_rv.open && frameSession === job && rvCur()?.dir_name === s.dir_name) {
+      Object.assign(rvCur(), d.fields);
+      $('rvPlateSummary').textContent = plateSummary(rvCur());
+      _rv.undo.push({s:rvCur(), receipt:d.receipt});
+      _rv.done++;
+      $('rvDone').textContent = _rv.done + ' разобрано за сессию';
+    }
+    if (frameSession === job) {
+      job.changedMarks = true;
+      job.marks = d.marks;
+      renderMarks(job);
+      if (job.proof === proof) {
+        job.pendingRead?.abort(); job.pendingRead = null;
+        job.typed = false; clearFrameReading(job);
+        $('frameEditor').hidden = false;
+        $('frameOcrStatus').textContent = 'Номер ' + d.plate + ' сохранён · ' + roleName[role] + ' · ' + frameCameras[proof.cam]
+          + ' · кадр ' + (proof.index+1);
+      }
+    }
+    await load();
+  } catch (error) {
+    if (frameSession === job && job.proof === proof) $('frameOcrStatus').textContent = error.message;
+  } finally {
+    job.savingPlate = false;
+    if (frameSession === job) {
+      $('frameRead').disabled = !job.camera || job.shown !== job.target || !!job.pendingRead;
+      updatePlateActions();
+    }
+  }
+}
+
+function eventAt(job, purpose) {
+  return job.marks.find(m => m.purpose === purpose && m.camera === job.camera && m.frame_index === job.target);
+}
+
+function updateDeparture(job) {
+  const blocked = !job.marksLoaded || !job.camera || !!job.savingEvent || (!job.play && job.shown !== job.target);
+  const departure = eventAt(job,'departure'), change = eventAt(job,'vehicle_change');
+  $('frameDeparture').setAttribute('aria-pressed',String(!!departure));
+  $('frameDeparture').textContent = departure ? 'Снять метку выезда' : 'Отметить выезд';
+  $('frameDeparture').disabled = blocked;
+  $('frameVehicleChange').disabled = blocked || change?.status === 'resolved';
+  $('frameVehicleChange').setAttribute('aria-pressed',String(!!change));
+  $('frameVehicleChange').textContent = change?.status === 'resolved' ? 'Смена машин разобрана' : change ? 'Снять отметку другой машины' : 'Другая машина';
+}
+
+async function toggleFrameEvent(purpose) {
+  const job = frameSession;
+  if (!job?.camera || job.savingEvent || !job.marksLoaded) return;
+  if (job.play) {
+    const index = job.target, cam = job.camera;
+    pauseAtVideoFrame();
+    if (job.shown !== index) { job.departOnPause = {cam,index,purpose}; return; }
+  }
+  if (job.target !== job.shown) return;
+  const cam = job.camera, index = job.shown, remove = eventAt(job,purpose);
+  if (remove?.status === 'resolved') return;
+  const isChange = purpose === 'vehicle_change';
+  const path = '/api/sessions/' + job.session.box + '/' + encodeURIComponent(job.session.dir_name)
+    + (isChange ? '/vehicle-change/' : '/frame-departures/') + cam + '/' + index;
+  job.savingEvent = true;
+  updateDeparture(job);
+  try {
+    const headers = {'Content-Type':'application/json'};
+    if (job.etag) headers['If-Match'] = job.etag;
+    const r = await fetch(path, remove ? {method:'DELETE'} : {method:'PUT',headers,body:'{}'});
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      throw new Error(typeof data.error === 'string' ? data.error : 'Не удалось сохранить отметку. Повторите попытку.');
+    }
+    const marks = await r.json();
+    if (frameSession !== job) return;
+    job.marks = marks; job.changedMarks = true;
+    renderMarks(job);
+    $('frameMarkStatus').textContent = (isChange ? (remove ? 'Отметка другой машины снята' : 'Другая машина · отправлено на разбор')
+      : (remove ? 'Метка выезда снята' : 'Выезд отмечен')) + ' · ' + frameCameras[cam]
+      + ' · ' + frameTime(index,job.sources[cam].fps) + ' · кадр ' + (index+1);
+    if (isChange) await load();
+  } catch (error) {
+    if (frameSession === job) $('frameMarkStatus').textContent = error.message || 'Не удалось сохранить отметку.';
+  } finally {
+    job.savingEvent = false;
+    if (frameSession === job) updateDeparture(job);
+  }
+}
+
+function editFrameMark() {
+  const job = frameSession;
+  if (job.play) pauseAtVideoFrame();
+  const index = job.target;
+  const mark = job.marks.find(m => m.camera === job.camera && m.frame_index === index
+    && ['plate','vehicle','other'].includes(m.purpose) && m.role !== 'trailer');
+  job.edit = {camera:job.camera, index};
+  $('frameMarkTarget').textContent = frameCameras[job.camera] + ' · кадр ' + (index+1)
+    + ' · ' + frameTime(index, job.sources[job.camera].fps);
+  $('framePurpose').value = mark?.purpose || 'plate';
+  $('frameNote').value = mark?.note || '';
+  $('frameNote').required = $('framePurpose').value === 'other';
+  $('frameMarkForm').hidden = false;
+  $('frameSave').disabled = job.shown !== index;
+  $('frameDelete').hidden = !mark;
+  $('frameDelete').disabled = false;
+  $('frameMarkStatus').textContent = '';
+  $('framePurpose').focus();
+}
+
+async function writeMark(remove = false) {
+  const job = frameSession, edit = job?.edit;
+  if (!edit || job.writing || job.shown !== edit.index || job.camera !== edit.camera) return;
+  if (remove && !confirm('Удалить метку этого кадра?')) return;
+  const payload = {purpose:$('framePurpose').value, note:$('frameNote').value.trim()};
+  if (!remove && payload.purpose === 'other' && !payload.note) {
+    $('frameNote').focus(); $('frameMarkStatus').textContent = 'Напишите, что видно на кадре.'; return;
+  }
+  job.writing = true;
+  $('frameSave').disabled = $('frameDelete').disabled = true;
+  try {
+    const options = remove ? {method:'DELETE'} : {method:'PUT', headers:{'Content-Type':'application/json'},
+                                                    body:JSON.stringify(payload)};
+    const r = await fetch(job.marksPath + '/' + edit.camera + '/' + edit.index, options);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const marks = await r.json();
+    if (frameSession !== job) return;
+    job.changedMarks = true;
+    job.marks = marks;
+    renderMarks(job);
+    if (job.edit === edit) {
+      closeMarkForm(job);
+      $('frameMarkStatus').textContent = remove ? 'Метка удалена.' : 'Метка сохранена.';
+      $('frameMark').focus({preventScroll:true});
+      if (!remove && payload.purpose === 'plate') readFrameNumber();
+    }
+  } catch (error) {
+    if (frameSession === job) $('frameMarkStatus').textContent = 'Не удалось сохранить изменение. Повторите попытку.';
+  } finally {
+    job.writing = false;
+    if (frameSession === job && job.edit) {
+      $('frameSave').disabled = job.shown !== job.edit.index;
+      $('frameDelete').disabled = false;
+    }
+  }
+}
+
+$('framePlay').addEventListener('click', () => frameSession.play ? pauseAtVideoFrame() : startPlayback());
+$('frameSpeed').addEventListener('change', e => { $('frameVideo').playbackRate = Number(e.target.value); });
+$('frameMark').addEventListener('click', editFrameMark);
+$('frameDeparture').addEventListener('click', () => toggleFrameEvent('departure'));
+$('frameVehicleChange').addEventListener('click', () => toggleFrameEvent('vehicle_change'));
+for (const button of $('frameRoleActions').children)
+  button.addEventListener('click', () => saveFrameNumber(button.dataset.role));
+$('frameRead').addEventListener('click', readFrameNumber);
+$('rvManual').addEventListener('input', () => {
+  if (frameSession) frameSession.typed = !!$('rvManual').value;
+  updatePlateActions();
+});
+$('frameEditor').addEventListener('submit', e => { e.preventDefault(); saveFrameNumber(); });
+$('framePurpose').addEventListener('change', e => { $('frameNote').required = e.target.value === 'other'; });
+$('frameCancel').addEventListener('click', () => { closeMarkForm(frameSession); $('frameMark').focus(); });
+$('frameMarkForm').addEventListener('submit', e => { e.preventDefault(); writeMark(); });
+$('frameDelete').addEventListener('click', () => writeMark(true));
+function userSeek(index, delay = 0) {
+  const job = frameSession;
+  if (!job?.camera) return;
+  resetEvidence(job);
+  job.departOnPause = null;
+  $('frameSeekError').textContent = '';
+  requestFrame(index,delay);
+}
+
+$('framePrev').addEventListener('click', () => userSeek(frameSession.target - 1));
+$('frameNext').addEventListener('click', () => userSeek(frameSession.target + 1));
+$('frameTimeline').addEventListener('input', e => userSeek(Number(e.target.value) - 1, 28));
+$('frameTimeline').addEventListener('change', e => userSeek(Number(e.target.value) - 1));
+$('frameJump').addEventListener('submit', event => {
+  event.preventDefault();
+  const job = frameSession;
+  if (!job?.camera) return;
+  const {frames,fps} = job.sources[job.camera];
+  const raw = $('frameSeekTime').value.trim();
+  const time = /^(\d+):([0-5]\d)(?:[.,](\d{1,3}))?$/.exec(raw);
+  const direct = /^(?:[№#]\s*)?(\d+)$/.exec(raw);
+  const seconds = time ? +time[1]*60 + +time[2] + Number('0.' + (time[3] || '0')) : NaN;
+  const index = time ? (seconds <= frames/fps ? Math.min(frames-1,Math.round(seconds*fps)) : NaN)
+    : direct ? Number(direct[1])-1 : NaN;
+  if (!Number.isSafeInteger(index) || index < 0 || index >= frames) {
+    $('frameSeekError').textContent = 'Введите время мм:сс или кадр от 1 до ' + frames + '.';
+    return;
+  }
+  userSeek(index);
+});
+function wheelSeek(event) {
+  const job = frameSession, mode = $('frameWheel').value;
+  if (!job?.camera || !mode || event.ctrlKey || event.metaKey) return;
+  const movement = event.deltaY || event.deltaX;
+  if (!movement) return;
+  event.preventDefault();
+  const now = performance.now();
+  if (now - (job.lastWheel || 0) > 150 || Math.sign(movement) !== Math.sign(job.wheelDelta || 0)) job.wheelDelta = 0;
+  job.lastWheel = now;
+  job.wheelDelta = (job.wheelDelta || 0) + movement * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 100 : 1);
+  if (Math.abs(job.wheelDelta) < 32) return;
+  const ticks = Math.sign(job.wheelDelta) * Math.max(1,Math.round(Math.abs(job.wheelDelta)/100));
+  job.wheelDelta = 0;
+  const step = mode === 'frame' ? 1 : Math.round(Number(mode)*job.sources[job.camera].fps);
+  userSeek(job.target - ticks*step, 24);
+}
+for (const el of [$('frameTimeline').parentElement,$('frameStage')])
+  el.addEventListener('wheel',wheelSeek,{passive:false});
+$('frameWheel').addEventListener('change', () => {
+  if (frameSession) frameSession.wheelDelta = 0;
+  if ($('frameWheel').value) $('frameTimeline').focus({preventScroll:true});
+});
+$('frameZoom').addEventListener('click', () => setFrameZoom(!$('frameStage').classList.contains('native')));
+$('frameRetry').addEventListener('click', () => {
+  if (frameSession.camera) requestFrame(frameSession.target);
+  else openFrameSession(frameSession.session, true);
+});
+$('pViewer').addEventListener('keydown', e => {
+  if (e.altKey || e.ctrlKey || e.metaKey || !frameSession?.camera) return;
+  if (e.target.closest('form, select') || e.target.closest('input') && e.target.id !== 'frameTimeline') {
+    if (e.key === 'Escape' && frameSession.edit) { closeMarkForm(frameSession); $('frameMark').focus(); }
+    e.stopPropagation(); return;
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    userSeek(frameSession.target + (e.key === 'ArrowLeft' ? -1 : 1));
+  }
+  if (['ArrowLeft','ArrowRight','Enter',' '].includes(e.key)) e.stopPropagation();
+});
+
+function renderPanel(s) {
+  $('pEmpty').style.display = 'none';
+  $('pContent').style.display = 'block';
+  if (!_rv.open) openFrameSession(s);
+  $('pTime').textContent = hhmm(s.dir_name);
+  $('pMeta').textContent = 'Бокс ' + s.box + ' · ' + fmtDur(s.duration_sec)
+    + (s.vehicle_class ? ' · ' + (CLASS_RU[s.vehicle_class] || s.vehicle_class) : '');
+  const nav = $('pSegments');
+  nav.replaceChildren();
+  const mainDir = s.merged_into || s.dir_name;
+  const main = visitByDir(mainDir);
+  const parts = _segments.filter(part => part.merged_into === mainDir && part.box === s.box);
+  if (parts.length) {
+    nav.append('Записи этого заезда');
+    if (main) parts.push(main);
+    parts.sort((a,b) => a.dir_name.localeCompare(b.dir_name));
+    for (const part of parts) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'chip';
+      button.textContent = hhmm(part.dir_name);
+      button.setAttribute('aria-label','Открыть запись ' + button.textContent);
+      button.setAttribute('aria-current',String(part.dir_name === s.dir_name));
+      button.addEventListener('click', () => select(part.dir_name));
+      nav.appendChild(button);
+    }
+  }
+
+  const plate = s.corrected_plate || s.plate_number;
+  const pr = $('pPlateRow'); pr.textContent = '';
+  const crop = document.createElement('img');
+  crop.src = media(s) + '/plate_crop.jpg';
+  crop.onerror = () => crop.remove();
+  pr.appendChild(crop);
+  const num = document.createElement('span');
+  if (plate) { num.className = 'num mono'; num.textContent = plate; }
+  else { num.className = 'none'; num.textContent = 'не принят'; }
+  pr.appendChild(num);
+  if (needsRole(s)) {
+    num.textContent = roleCaption(s) + ' · ' + (plate || 'номер не указан');
+  }
+  if (s.trailer_plate) {
+    const trailer = document.createElement('span');
+    trailer.className = 'paired-plates'; trailer.textContent = 'Прицеп · ' + s.trailer_plate;
+    pr.appendChild(trailer);
+  }
+
+  const chips = $('pChips'); chips.textContent = '';
+  candidatesOf(s).forEach(c => chips.appendChild(chipEl(c, true, c => inspectCandidate(s,c))));
+  if (frameSession?.key === media(s)) highlightCandidate(frameSession);
+
+  renderConflict(s);
+  renderActions(s);
+  loadHistory(s);
+}
+
+function renderConflict(s) {
+  const el = $('pConf'); el.style.display = 'none'; el.textContent = '';
+  const reason = classify(s);
+  const bv = bestValid(s);
+  let text = '';
+  if (needsRole(s) && ['plate_role','tie','noplate','badformat'].includes(reason) && candidatesOf(s).length)
+    text = truckRoleHint;
+  else if (reason === 'tie') text = 'Два или больше вариантов набрали одинаковое число голосов. Сверьте с видео и выберите номер.';
+  else if (reason === 'noplate' && bv)
+    text = 'OCR прочитал ' + bv.text + ' ' + bv.votes + ' раз'
+      + (bv.conf != null ? ' с уверенностью ' + Math.round(bv.conf*100) + '%' : '')
+      + ', но в сессии номер не записан. Достаточно принять кандидата.';
+  else if (reason === 'negplate')
+    text = 'Сессия помечена негативом, но номер распознан. Скорее всего ошибка кнопки — снимите метку.';
+  else if (reason === 'badformat') {
+    const top = candidatesOf(s)[0];
+    text = 'Стабильное чтение «' + top.text + '» ×' + top.votes
+      + ', но формат не проходит маску ГОСТ — возможно, потерян символ. Проверьте по кропу и введите вручную.';
+  } else if (reason === 'noocr')
+    text = 'После окончания записи прошло больше 15 минут. Результат OCR пока не сохранён.';
+  if (text) {
+    const b = document.createElement('b'); b.textContent = '⚠';
+    el.append(b, document.createTextNode(text));
+    el.style.display = 'block';
+  }
+}
+
+function renderActions(s) {
+  const acts = $('pActs'); acts.textContent = '';
+  const bv = bestValid(s);
+  const mk = (label, cls, fn, span2) => {
+    const b = document.createElement('button');
+    b.className = 'pact ' + cls; b.textContent = label;
+    if (span2) b.style.gridColumn = '1 / -1';
+    if (fn) b.addEventListener('click', fn); else b.disabled = true;
+    acts.appendChild(b);
+  };
+  if (s.is_negative && (s.corrected_plate || s.plate_number))
+    mk('Снять негатив', 'a-unneg', () => setNegative(s, 0), true);
+  else
+    mk(bv ? (needsRole(s) ? 'Посмотреть ' : 'Принять ') + bv.text + ' · ⏎' : s.queue_reason === 'tie' || needsRole(s) && candidatesOf(s).length
+      ? 'Выберите вариант для просмотра' : 'Принять — нет кандидата', 'a-accept',
+       bv ? () => needsRole(s) ? inspectCandidate(s,bv) : accept(s, bv.text) : null, true);
+  mk('Не оформлять · X', 'a-plain', () => dismiss(s));
+  mk(s.reviewed_at ? 'Снять отметку «Проверено»' : 'Проверено · оставить как есть', 'a-plain',
+     () => patch(s, {reviewed_at: s.reviewed_at ? null : nowLocalIso()}));
+  mk('В переобучение · R', 'a-plain', () => retrain(s));
+  mk('Негатив · N', 'a-neg', () => setNegative(s, 1));
+  mk('Правка на старой · E', 'a-plain', () => { location.href = '/'; });
+}
+
+async function loadHistory(s) {
+  const el = $('pHist'); el.style.display = 'none'; el.textContent = '';
+  const plate = s.corrected_plate || s.plate_number || (bestValid(s) || {}).text;
+  if (!plate) return;
+  try {
+    const r = await fetch('/api/plate-history?plate=' + encodeURIComponent(plate)
+      + '&exclude=' + encodeURIComponent(s.dir_name));
+    const d = await r.json();
+    if (s.dir_name !== _selDir || !d.visits || !d.visits.length) return;
+    const h = document.createElement('div'); h.className = 'h';
+    h.textContent = (d.visits.length + 1) + '-й визит · ' + plate + ' — номер уже встречался';
+    el.appendChild(h);
+    d.visits.slice(0,4).forEach(v => {
+      const row = document.createElement('div'); row.className = 'r tnum';
+      const dd = document.createElement('span'); dd.className = 'd';
+      dd.textContent = (v.start_time || '').slice(5,10).split('-').reverse().join('.');
+      const mm = document.createElement('span'); mm.className = 'm';
+      mm.textContent = 'Бокс ' + v.box + ' · ' + fmtDur(v.duration_sec);
+      row.append(dd, mm); el.appendChild(row);
+    });
+    el.style.display = 'block';
+  } catch (e) {}
+}
+
+// ── Действия ──
+async function patch(s, fields, reload = true) {
+  try {
+    const response = await fetch('/api/session/' + s.box + '/' + encodeURIComponent(s.dir_name), {
+      method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(fields)
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+  } catch (e) { window.alert('Не удалось сохранить решение: ' + e.message); return false; }
+  if (reload) await load();
+  return true;
+}
+// Принятие номера. Невалидный формат — только через подтверждение: 31.07 в БД
+// молча уехал «К629ВТКХ37» (лишние буквы). Транзитные/иностранные бывают,
+// поэтому не запрет, а осознанный шаг.
+function confirmPlate(txt) {
+  if (PLATE_RE.test(normPlate(txt))) return true;
+  return window.confirm('«' + txt + '» не проходит формат ГОСТ (А000АА00).\n'
+    + 'Принять как есть? (транзитный / иностранный / нестандартный)');
+}
+const accept = (s, txt) => { if (confirmPlate(txt)) return patch(s, {corrected_plate: txt}); };
+const dismiss = s => patch(s, {is_dismissed: true});
+const retrain = s => patch(s, {is_for_retraining: true});
+async function setNegative(s, v) {
+  if (await setNegativeQuiet(s, v)) await load();
+}
+
+// ══ Таймлайн дня (этап 3) ══
+// Окно по умолчанию 08:00–22:00 (как в handoff), расширяется под реальные
+// сессии (ночные мойки в 03:16 — обычное дело). Провал = ≥45 мин без сессий
+// в ОБА бокса внутри окна и до «сейчас».
+const GAP_MIN = 45;
+
+function sessMinutes(s) {
+  const m = /_(\d{2})-(\d{2})/.exec(s.dir_name || '');
+  if (!m) return null;
+  const start = (+m[1]) * 60 + (+m[2]);
+  return {start, end: start + Math.max(1, Math.round((s.duration_sec || 0) / 60))};
+}
+
+function tlStatus(s) {
+  if (s.is_dismissed) return 'dis';
+  if (needsDecision(s)) return 'q';
+  if (s.is_negative) return 'neg';
+  if (s.corrected_plate || s.plate_number) return 'ok';
+  return 'dis';
+}
+
+function renderTimeline() {
+  const day = _all.filter(s => !s.merged_into);
+  const spans = day.map(sessMinutes).filter(Boolean);
+  const now = new Date(); const nowMin = now.getHours() * 60 + now.getMinutes();
+  let w0 = 8 * 60, w1 = 22 * 60;
+  for (const sp of spans) { w0 = Math.min(w0, Math.floor(sp.start / 60) * 60);
+                            w1 = Math.max(w1, Math.ceil(sp.end / 60) * 60); }
+  const SPAN = w1 - w0;
+  const pct = min => (min - w0) / SPAN * 100;
+
+  // Ось и часовые риски (шаг 2 часа при окне длиннее 16 часов)
+  const axis = $('tlAxis'); axis.textContent = '';
+  const lanes = [$('tlLane1'), $('tlLane2')];
+  lanes.forEach(l => l.textContent = '');
+  const step = SPAN > 16 * 60 ? 120 : 60;
+  for (let m = w0; m <= w1; m += step) {
+    const sp = document.createElement('span');
+    sp.className = 'tnum'; sp.style.left = pct(m) + '%';
+    sp.textContent = String(Math.floor(m / 60) % 24).padStart(2, '0') + ':00';
+    axis.appendChild(sp);
+    if (m > w0 && m < w1) lanes.forEach(l => {
+      const t = document.createElement('i'); t.className = 'tl-tick';
+      t.style.left = pct(m) + '%'; l.appendChild(t);
+    });
+  }
+
+  // Блоки сессий
+  let occupied = 0;
+  for (const s of day) {
+    const sp = sessMinutes(s); if (!sp) continue;
+    occupied += sp.end - sp.start;
+    const blk = document.createElement('div');
+    blk.className = 'tl-blk ' + tlStatus(s) + (s.dir_name === _selDir ? ' sel' : '');
+    blk.style.left = pct(sp.start) + '%';
+    blk.style.width = Math.max(1.1, (sp.end - sp.start) / SPAN * 100) + '%';
+    const plate = s.corrected_plate || s.plate_number;
+    const label = document.createElement('span');
+    label.className = plate ? 'tl-number' : '';
+    label.textContent = plate || (classify(s) ? '?' : '—');
+    blk.appendChild(label);
+    blk.title = hhmm(s.dir_name) + ' · Бокс ' + s.box + ' · ' + fmtDur(s.duration_sec)
+      + ' · ' + (plate ? plate : 'номер не принят');
+    blk.addEventListener('click', () => { select(s.dir_name); renderTimeline(); });
+    (lanes[(s.box === 2) ? 1 : 0]).appendChild(blk);
+  }
+
+  // Провалы: интервалы ≥ GAP_MIN без сессий в оба бокса — ТОЛЬКО в рабочие
+  // часы 08:00–22:00 и до «сейчас». Ночная пустота — норма бизнеса, не авария
+  // (первая версия пометила провалом 04:18–08:13 — исправлено).
+  const WORK0 = 8 * 60, WORK1 = 22 * 60;
+  const merged = spans.slice().sort((a, b) => a.start - b.start);
+  const uni = [];
+  for (const sp of merged) {
+    if (uni.length && sp.start <= uni[uni.length - 1].end)
+      uni[uni.length - 1].end = Math.max(uni[uni.length - 1].end, sp.end);
+    else uni.push({start: sp.start, end: sp.end});
+  }
+  const cap = reportDay() < todayIso() ? WORK1 : Math.min(WORK1, nowMin);
+  const gaps = [];
+  let cursor = WORK0;
+  for (const u of uni) {
+    if (u.end <= WORK0) continue;
+    if (u.start - cursor >= GAP_MIN) gaps.push({start: cursor, end: Math.min(u.start, cap)});
+    cursor = Math.max(cursor, u.end);
+  }
+  if (cap - cursor >= GAP_MIN) gaps.push({start: cursor, end: cap});
+
+  // Простой в рабочие часы (для плитки сводки): занято = объединение сессий
+  // любого бокса, простой = прошедшее рабочее окно минус занято
+  let occWork = 0;
+  for (const u of uni) occWork += Math.max(0, Math.min(u.end, cap) - Math.max(u.start, WORK0));
+  _idleMin = cap > WORK0 ? Math.max(0, (cap - WORK0) - occWork) : null;
+  let worst = null;
+  for (const g of gaps.filter(g => g.end > g.start)) {
+    lanes.forEach(l => {
+      const d = document.createElement('div'); d.className = 'tl-gap';
+      d.style.left = pct(g.start) + '%';
+      d.style.width = (g.end - g.start) / SPAN * 100 + '%';
+      l.appendChild(d);
+    });
+    if (!worst || g.end - g.start > worst.end - worst.start) worst = g;
+  }
+  _gapDur = worst ? worst.end - worst.start : null;
+  const banner = $('tlBanner'); banner.textContent = '';
+  if (worst) {
+    const hm = m => String(Math.floor(m / 60) % 24).padStart(2, '0') + ':'
+      + String(m % 60).padStart(2, '0');
+    const b = document.createElement('b'); b.textContent = '⚠';
+    const durTxt = fmtDur((worst.end - worst.start) * 60);
+    banner.append(b, document.createTextNode(
+      ' Провал записи ' + hm(worst.start) + ' — ' + hm(worst.end)
+      + ' в обоих боксах. Новых сессий нет ' + durTxt + '.'));
+    const a = document.createElement('a'); a.href = '/'; a.textContent = 'Проверить сервисы';
+    banner.appendChild(a);
+    banner.style.display = 'flex';
+  } else banner.style.display = 'none';
+
+  $('tlMeta').textContent = String(Math.floor(w0/60)).padStart(2,'0') + ':00 — '
+    + String(Math.floor(w1/60)%24).padStart(2,'0') + ':00 · '
+    + day.filter(s => !s.is_dismissed).length + ' сессий · ' + fmtDur(occupied * 60) + ' занято';
+}
+
+// Вкладки: «Таймлайн дня» показывает карту, «Очередь» прячет её
+function switchView(v) {
+  $('tabTl').classList.toggle('active', v === 'timeline');
+  $('tabQ').classList.toggle('active', v === 'queue');
+  $('tlCard').style.display = v === 'timeline' ? '' : 'none';
+}
+$('tabTl').addEventListener('click', () => switchView('timeline'));
+$('tabQ').addEventListener('click', () => switchView('queue'));
+
+// ══ Режим разбора (этап 2) ══
+// Работает по СНИМКУ очереди на момент входа: действия не выдёргивают строки
+// из-под ног, индекс двигается предсказуемо, «S пропустить» имеет смысл.
+let _rv = { open:false, list:[], idx:0, done:0, undo:[] };
+
+function rvOpen(startDir) {
+  renderQueue();
+  if (!_queue.length) return;
+  _rv.list = _queue.slice();
+  _rv.idx = Math.max(0, _rv.list.findIndex(s => s.dir_name === startDir));
+  _rv.done = 0; _rv.undo = [];
+  _rv.open = true;
+  $('rvPlayerSlot').appendChild($('pViewer'));
+  $('rvFrameEditorSlot').appendChild($('frameEditor'));
+  $('frameEditor').hidden = false;
+  $('review').classList.add('open');
+  rvShow();
+}
+function rvClose() {
+  _rv.open = false;
+  $('review').classList.remove('open');
+  if (frameSession?.play) pauseAtVideoFrame();
+  if (frameSession) closeMarkForm(frameSession);
+  $('pContent').prepend($('pViewer'));
+  $('framePanelEditorSlot').appendChild($('frameEditor'));
+  const last = rvCur();
+  if (last) { _selDir = last.dir_name; renderPanel(last); }
+  syncArchiveUrl(last,false);
+  load();
+}
+function rvCur() { return _rv.list[_rv.idx] || null; }
+
+function rvShow() {
+  const s = rvCur();
+  if (!s) { rvClose(); return; }
+  $('rvProg').style.width = ((_rv.idx + 1) / _rv.list.length * 100) + '%';
+  $('rvPos').textContent = (_rv.idx + 1) + ' из ' + _rv.list.length;
+  $('rvDone').textContent = _rv.done + ' разобрано за сессию';
+  $('rvOvl').textContent = 'Бокс ' + s.box + ' · ' + hhmm(s.dir_name) + ' · ' + fmtDur(s.duration_sec);
+  $('rvPlateSummary').textContent = plateSummary(s);
+  openFrameSession(s);
+  syncArchiveUrl(s,true);
+
+  // Кроп
+  const cw = $('rvCropWrap'); cw.textContent = '';
+  const ci = document.createElement('img'); ci.className = 'rv-crop';
+  ci.src = media(s) + '/plate_crop.jpg';
+  ci.onerror = () => { cw.textContent = ''; const n = document.createElement('div');
+    n.className = 'rv-nocrop'; n.textContent = 'кроп номера не сохранён'; cw.appendChild(n); };
+  cw.appendChild(ci);
+
+  // Кандидаты с клавишами 1-9
+  const cands = candidatesOf(s);
+  const totalReads = cands.reduce((a,c) => a + (c.votes||0), 0);
+  $('rvReads').textContent = totalReads ? totalReads + ' чтений за сессию' : '';
+  const cl = $('rvCands'); cl.textContent = '';
+  const bv = bestValid(s);
+  cands.slice(0,9).forEach((c, i) => {
+    const b = document.createElement('button');
+    b.className = 'rv-cand' + (bv && c.text === bv.text ? ' best' : '');
+    const k = document.createElement('span'); k.className = 'key'; k.textContent = i + 1;
+    const p = document.createElement('span'); p.className = 'pl mono'; p.textContent = c.text;
+    const meta = document.createElement('span'); meta.className = 'meta';
+    const cc = document.createElement('div'); cc.className = 'c tnum';
+    cc.textContent = c.conf != null ? Math.round(c.conf*100) + '%' : '—';
+    const vv = document.createElement('div'); vv.className = 'v tnum';
+    vv.textContent = c.votes + (c.votes === 1 ? ' чтение' : ' чтения');
+    meta.append(cc, vv); b.append(k, p, meta);
+    b.title = 'Показать кадр с этим вариантом номера';
+    b.dataset.plate = c.text; b.dataset.source = c.camera || '';
+    if (c.camera && frameCameras[c.camera]) vv.append(' · ' + frameCameras[c.camera]);
+    b.addEventListener('click', () => inspectCandidate(s,c));
+    cl.appendChild(b);
+  });
+  if (!cands.length) { const n = document.createElement('div');
+    n.style.cssText = 'font-size:12px;color:var(--fg-4)';
+    n.textContent = 'В записи нет кандидатов. Выберите кадр и нажмите «Прочитать номер с кадра».';
+    cl.appendChild(n); }
+
+  // История и конфликт — переиспользуем панельные рендеры на других элементах
+  rvHistory(s);
+  rvConflict(s);
+
+  // Кнопка «Принять»
+  updatePlateActions();
+}
+
+
+async function rvHistory(s) {
+  const el = $('rvHist'); el.style.display = 'none'; el.textContent = '';
+  const plate = s.corrected_plate || s.plate_number || (bestValid(s) || {}).text;
+  if (!plate) return;
+  try {
+    const r = await fetch('/api/plate-history?plate=' + encodeURIComponent(plate)
+      + '&exclude=' + encodeURIComponent(s.dir_name));
+    const d = await r.json();
+    if (!_rv.open || rvCur() !== s || !d.visits || !d.visits.length) return;
+    const h = document.createElement('div'); h.className = 'h';
+    h.textContent = (d.visits.length + 1) + '-й визит · ' + plate + ' — номер уже встречался';
+    el.appendChild(h);
+    d.visits.slice(0,4).forEach(vv => {
+      const row = document.createElement('div'); row.className = 'r tnum';
+      const dd = document.createElement('span'); dd.className = 'd';
+      dd.textContent = (vv.start_time || '').slice(5,10).split('-').reverse().join('.');
+      const mm = document.createElement('span'); mm.className = 'm';
+      mm.textContent = 'Бокс ' + vv.box + ' · ' + fmtDur(vv.duration_sec);
+      row.append(dd, mm); el.appendChild(row);
+    });
+    el.style.display = 'block';
+  } catch (e) {}
+}
+function rvConflict(s) {
+  const el = $('rvConf'); el.style.display = 'none'; el.textContent = '';
+  const reason = classify(s); const bv = bestValid(s);
+  let text = '';
+  if (needsRole(s) && ['plate_role','tie','noplate','badformat'].includes(reason) && candidatesOf(s).length)
+    text = truckRoleHint;
+  else if (reason === 'tie') text = 'Кандидаты набрали поровну голосов. Выберите номер после просмотра.';
+  else if (reason === 'noplate' && bv)
+    text = 'OCR прочитал ' + bv.text + ' ' + bv.votes + ' раз'
+      + (bv.conf != null ? ' с уверенностью ' + Math.round(bv.conf*100) + '%' : '')
+      + ', но в сессии номер не записан. Достаточно принять кандидата.';
+  else if (reason === 'negplate')
+    text = 'Сессия помечена негативом, но номер распознан. Скорее всего ошибка кнопки — снимите метку.';
+  else if (reason === 'badformat') {
+    const top = candidatesOf(s)[0];
+    text = 'Стабильное чтение «' + top.text + '» ×' + top.votes
+      + ', но формат не проходит маску ГОСТ — потерян символ? Сверьте с кропом, введите вручную.';
+  } else if (reason === 'noocr') text = 'После окончания записи прошло больше 15 минут. Результат OCR пока не сохранён.';
+  if (text) { const b = document.createElement('b'); b.textContent = '⚠ ';
+    el.append(b, document.createTextNode(text)); el.style.display = 'block'; }
+}
+
+// Действия режима: пишут на сервер, кладут обратный ход в undo-стек, идут дальше
+async function rvAct(type, arg) {
+  const s = rvCur(); if (!s) return;
+  if (type === 'skip') { _rv.idx = (_rv.idx + 1) % _rv.list.length; rvShow(); return; }
+  let undo = null;
+  if (type === 'accept') {
+    if (!confirmPlate(arg)) return;
+    undo = {s, fields:{corrected_plate: s.corrected_plate || null,
+                       is_for_retraining: !!s.is_for_retraining}};
+    if (!await patch(s, {corrected_plate: arg}, false)) return;
+    s.corrected_plate = arg;
+  } else if (type === 'dismiss') {
+    undo = {s, fields:{is_dismissed:false}};
+    if (!await patch(s, {is_dismissed:true}, false)) return;
+    s.is_dismissed = true;
+  } else if (type === 'retrain') {
+    undo = {s, fields:{is_for_retraining:false}};
+    if (!await patch(s, {is_for_retraining:true}, false)) return;
+    s.is_for_retraining = true;
+  } else if (type === 'negative') {
+    const to = s.is_negative ? 0 : 1;
+    undo = {s, negative: s.is_negative ? 1 : 0};
+    if (!await setNegativeQuiet(s, to)) return;
+    s.is_negative = !!to;
+  } else if (type === 'acceptMain') {
+    if (frameSession?.proof || $('rvManual').value.trim()) return saveFrameNumber();
+    if (frameSession?.evidence) return;
+    if (s.is_negative && (s.corrected_plate || s.plate_number)) return rvAct('negative');
+    const bv = bestValid(s); if (!bv || s.corrected_plate) return;
+    if (needsRole(s)) return inspectCandidate(s,bv);
+    return rvAct('accept', bv.text);
+  }
+  if (undo) _rv.undo.push(undo);
+  _rv.done++;
+  _rv.idx = (_rv.idx + 1) % _rv.list.length;
+  rvShow();
+}
+async function rvUndoLast() {
+  const u = _rv.undo.at(-1); if (!u) return;
+  if (u.receipt) {
+    try {
+      const path = '/api/sessions/' + u.s.box + '/' + encodeURIComponent(u.s.dir_name);
+      const r = await fetch(path + '/frame-decisions/' + u.receipt, {method:'DELETE'});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Повторите попытку.');
+      Object.assign(u.s,d.fields);
+      if (frameSession?.key === media(u.s)) {
+        Object.assign(frameSession.session, d.fields);
+        frameSession.marks = d.marks;
+        renderMarks(frameSession);
+        clearFrameReading(frameSession);
+      }
+      await load();
+    } catch (error) { window.alert(error.message); return; }
+  } else if ('negative' in u) {
+    if (!await setNegativeQuiet(u.s, u.negative)) return;
+    u.s.is_negative = !!u.negative;
+  }
+  else { if (!await patch(u.s, u.fields, false)) return; Object.assign(u.s, u.fields); }
+  _rv.undo.pop();
+  _rv.done = Math.max(0, _rv.done - 1);
+  _rv.idx = Math.max(0, _rv.list.indexOf(u.s));
+  rvShow();
+}
+async function setNegativeQuiet(s, v) {
+  try {
+    const response = await fetch('/api/negative/' + s.box + '/' + encodeURIComponent(s.dir_name)
+      + '?value=' + v, {method:'POST'});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return true;
+  } catch (e) { window.alert('Не удалось сохранить метку: ' + e.message); return false; }
+}
+$('reviewBtn').addEventListener('click', () => rvOpen(_selDir));
+$('rvEsc').addEventListener('click', rvClose);
+$('rvUndo').addEventListener('click', rvUndoLast);
+$('rvAccept').addEventListener('click', () => rvAct('acceptMain'));
+document.querySelectorAll('.rv-act').forEach(b =>
+  b.addEventListener('click', () => rvAct(b.dataset.act)));
+$('frameEditor').addEventListener('keydown', e => e.stopPropagation());
+
+// ── Горячие клавиши ──
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (e.key === 'Enter' && t.closest?.('a[href]')) return;
+  if (e.key === 'Enter' && t.closest?.('button')) return;
+  if (t && t.closest && (t.closest('input, textarea, select') || t.isContentEditable)) {
+    if (e.code === 'Escape' && _rv.open) { t.blur(); }
+    return;
+  }
+  const code = e.code;
+
+  // ── в режиме разбора ──
+  if (_rv.open) {
+    if (code === 'Escape') { rvClose(); return; }
+    if (code === 'Enter')  { e.preventDefault(); rvAct('acceptMain'); return; }
+    if (code === 'KeyX')   { e.preventDefault(); rvAct('dismiss'); return; }
+    if (code === 'KeyN')   { e.preventDefault(); rvAct('negative'); return; }
+    if (code === 'KeyR')   { e.preventDefault(); rvAct('retrain'); return; }
+    if (code === 'KeyS')   { e.preventDefault(); rvAct('skip'); return; }
+    if (code === 'KeyE')   { e.preventDefault(); $('rvManual').focus(); return; }
+    if (code === 'KeyZ' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); rvUndoLast(); return; }
+    if (/^Digit[1-9]$/.test(code)) {
+      e.preventDefault();
+      const i = +code.slice(5) - 1;
+      const c = candidatesOf(rvCur() || {})[i];
+      if (c) inspectCandidate(rvCur(),c);
+      return;
+    }
+    return;
+  }
+
+  // ── на странице ──
+  if (code === 'KeyD') { e.preventDefault(); rvOpen(_selDir); return; }
+  const idx = _queue.findIndex(s => s.dir_name === _selDir);
+  if (code === 'ArrowDown') { e.preventDefault();
+    if (_queue.length) select(_queue[Math.min(idx + 1, _queue.length - 1)].dir_name); return; }
+  if (code === 'ArrowUp') { e.preventDefault();
+    if (_queue.length) select(_queue[Math.max(idx - 1, 0)].dir_name); return; }
+  const s = visitByDir(_selDir);
+  if (!s) return;
+  if (code === 'Enter') { e.preventDefault();
+    const bv = bestValid(s);
+    if (s.is_negative && (s.corrected_plate || s.plate_number)) setNegative(s, 0);
+    else if (frameSession?.proof || $('rvManual').value.trim()) saveFrameNumber();
+    else if (!frameSession?.evidence && bv) { if (needsRole(s)) inspectCandidate(s,bv); else accept(s,bv.text); }
+    return; }
+  if (code === 'KeyX') { e.preventDefault(); dismiss(s); return; }
+  if (code === 'KeyN') { e.preventDefault(); setNegative(s, s.is_negative ? 0 : 1); return; }
+  if (code === 'KeyR') { e.preventDefault(); retrain(s); return; }
+});
+
+// ── Шапка: статусы и свежесть ──
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/status'); const st = await r.json();
+    const b1 = st['1'] || {}, b2 = st['2'] || {};
+    const set = (dot, lbl, b, name) => {
+      const state = String(b.state || '').toLowerCase();
+      const busy = ['entering', 'occupied', 'washing', 'exiting'].includes(state);
+      $(dot).classList.toggle('on', busy);
+      $(lbl).textContent = name + ' · ' + (busy ? 'занят' : state === 'idle' ? 'свободен' : 'нет данных');
+    };
+    set('b1dot', 'b1lbl', b1, 'Бокс 1');
+    set('b2dot', 'b2lbl', b2, 'Бокс 2');
+  } catch (e) { $('liveDot').classList.add('dead'); }
+}
+async function pollFresh() {
+  try {
+    const r = await fetch('/api/freshness'); const f = await r.json();
+    const ok = f.age_hours != null && f.age_hours <= 24;
+    $('ocrdot').classList.toggle('on', ok);
+    $('ocrlbl').textContent = 'запись · ' + (f.age_hours == null ? '—'
+      : f.age_hours < 1 ? Math.round(f.age_hours*60) + ' мин назад'
+      : f.age_hours.toFixed(1) + ' ч назад');
+    $('liveDot').classList.toggle('dead', !ok);
+    const gb = $('gapBanner');
+    if (!ok && f.latest_session) {
+      gb.textContent = '⚠ Записи не появляются: последняя сессия ' + f.latest_session
+        + ' (' + (f.age_hours/24).toFixed(1) + ' дн назад). Проверь СТАРТ.bat и RTSP.';
+      gb.style.display = 'block';
+    } else gb.style.display = 'none';
+  } catch (e) {}
+}
+
+// ── Старт ──
+(function init() {
+  $('queueDate').max = todayIso();
+  $('queueDate').addEventListener('change', e => {
+    if (!e.target.value || !e.target.validity.valid) return;
+    const url = new URL(location.href);
+    for (const key of ['session','view','camera','frame']) url.searchParams.delete(key);
+    url.searchParams.set('date', e.target.value); location.assign(url);
+  });
+  $('qSearch').addEventListener('input', renderQueue);
+  for (const id of ['tOpen', 'tSeen']) $(id).addEventListener('click', () => {
+    _showReviewed = id === 'tSeen';
+    $('tOpen').classList.toggle('on', !_showReviewed);
+    $('tSeen').classList.toggle('on', _showReviewed);
+    renderQueue();
+  });
+  load(); pollStatus(); pollFresh();
+  setInterval(load, 60000);
+  setInterval(pollStatus, 30000);
+  setInterval(pollFresh, 600000);
+})();
+</script>
+</body>
+</html>
